@@ -190,8 +190,12 @@ Flow (UI thread):
    view and hold. 2. Grab the latest camera frame (existing `TryGetLatestFrame`). 3. Compute known
    corners with `CalibrationPatternRenderer.GetBoardCorners(_playerViewSize, …)`. 4. Run
    `LensCalibrator.Calibrate`. 5. On success, store `LensCenterXFrac/Y`, `LensDistortionK1/K2` into
-   `_settings`, apply to `_detector`, `Save()`, raise `DetectionsUpdated`. 6. **Restore the normal
-   player view** (remove the board) regardless of outcome.
+   `_settings`, apply to `_detector`, `Save()`, raise `DetectionsUpdated`, and **build the
+   verification overlay** (§7). 6. **Restore the normal player view** (remove the board) regardless
+   of outcome.
+
+The result carries an `AlignmentOverlay` bitmap (null on failure) the UI shows so the user can
+judge mapping quality (§7).
 
 `AutoTuneSensitivity` is unchanged and still reads the stored distortion model. `AutoTuneDistortion`
 (the old single-`k1` sweep) and `AutoTuner.TuneDistortion` are **retained but demoted**: kept for
@@ -207,6 +211,29 @@ the legacy combined `AutoTuner.Tune` and its tests, no longer on the primary UI 
 - Remove `barButtonItemAutoDistortion` from the primary bar (superseded); the manual `k1` slider in
   `CameraSettingsForm` stays as a fine-tune escape hatch. `k2` / center are calibration-only (no
   sliders) to keep the settings form simple.
+- On success, **display the `AlignmentOverlay`** (§7) so the user can eyeball how well the corrected
+  camera lines up with the map — sharp = good, ghosted = re-run. Shown in the existing camera
+  preview window if open, else a simple modal image dialog.
+
+### 7. Verification overlay — `FigurineDetector` (Vision)
+
+After a fit, show *how well it maps* by blending the corrected camera frame over the reference:
+
+```csharp
+/// <summary>Undistorts + warps <paramref name="frame"/> to reference geometry using the
+/// detector's current lens model + the four ArUco markers, then blends it 50/50 over
+/// <paramref name="referenceView"/>. Aligned content looks sharp; misalignment ghosts.
+/// Returns null if the markers aren't found. Caller owns/disposes the bitmap.</summary>
+public Bitmap RenderAlignmentOverlay(Mat frame, Bitmap referenceView);
+```
+
+- Reuses the exact first half of `Detect`: undistort with `LensCenter*Frac` / `LensDistortionK1/K2`,
+  `DetectMarkerCenters`, `GetPerspectiveTransform` on the four markers, `WarpPerspective` to the
+  reference size — then `Cv2.AddWeighted(warped, 0.5, referenceMat, 0.5)` and convert to `Bitmap`.
+- `DetectionService.CalibrateLens` calls it with the just-captured frame and a **board bitmap**
+  rendered at `_playerViewSize` via `CalibrationPatternRenderer.DrawCalibrationBoard` (the same
+  pattern the camera filmed), so the blend compares corrected camera board vs the ideal board.
+- Post-fit still image (not a live feed) — one blend, cheap, enough to judge quality and re-run.
 
 ### Data flow (calibration)
 
@@ -218,6 +245,8 @@ FindChessboardCornersSB(frame) --> detected -->  pair 1:1 (ArUco resolves orient
                             nested search cx,cy,k1,k2 (inner: UndistortPoints + FindHomography, RMS)
                                                      |
                             best (cx,cy,k1,k2) --> CameraSettings + FigurineDetector --> live frames straight
+                                                     |
+                            RenderAlignmentOverlay(frame, boardBitmap) --> 50/50 blend --> UI (judge fit)
 ```
 
 ## Testing
@@ -231,6 +260,9 @@ FindChessboardCornersSB(frame) --> detected -->  pair 1:1 (ArUco resolves orient
   detector with a captured pair; assert `Detect` returns `Ok` (full undistort path runs).
 - **Corner ordering**: unit test the ArUco-based flip/rotation disambiguation against a rotated
   detected-corner list.
+- **Overlay**: feed the rendered board bitmap as *both* frame and reference to
+  `RenderAlignmentOverlay` (markers present, warp ≈ identity); assert a non-null bitmap at the
+  reference size. A frame with no markers returns null.
 - **Back-compat**: an old `CameraSettings.json` (no `k2`/center) loads with defaults and detection
   behaves exactly as before (the `|k1|,|k2| <= 0.001` no-op path when unset).
 - **Regression**: existing `AutoTunerTests` (`Tune`, sensitivity, plateau/area) stay green — the
@@ -247,5 +279,7 @@ FindChessboardCornersSB(frame) --> detected -->  pair 1:1 (ArUco resolves orient
 - Multi-frame / structured-light (gray-code) capture — one chessboard frame meets the need; keep
   the single-capture UX.
 - Async/progress-bar calibration — synchronous one-shot with a wait cursor, as today.
+- A *live* continuous blended alignment feed — the verification overlay (§7) is a single post-fit
+  still; revisit only if a still proves insufficient to judge quality.
 ```
 

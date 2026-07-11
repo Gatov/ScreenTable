@@ -25,7 +25,7 @@
 
 - **Create** `ScreenMap.Vision/CalibrationPatternRenderer.cs` — renders the chessboard onto a `Graphics` and returns the exact screen coordinates of every inner corner. One responsibility: the known/reference side of the correspondence set.
 - **Create** `ScreenMap.Vision/LensCalibrator.cs` — the fit. Two entry points: a pure corner-list overload (unit-testable) and an image overload (detects corners, disambiguates orientation, delegates).
-- **Modify** `ScreenMap.Vision/FigurineDetector.cs` — generalize `Undistort` to the full model via a new overload (keep the 3-arg legacy one); add `LensDistortionK2`, `LensCenterXFrac`, `LensCenterYFrac`; update the `Detect` guard.
+- **Modify** `ScreenMap.Vision/FigurineDetector.cs` — generalize `Undistort` to the full model via a new overload (keep the 3-arg legacy one); add `LensDistortionK2`, `LensCenterXFrac`, `LensCenterYFrac`; update the `Detect` guard; add `RenderAlignmentOverlay` (verification blend).
 - **Modify** `ScreenMap.Vision/CameraSettings.cs` — add `LensDistortionK2`, `LensCenterXFrac`, `LensCenterYFrac`.
 - **Modify** `ScreenMap.Vision/DetectionService.cs` — copy new fields in `Apply`; add `CalibrateLens()` + a render-pattern hook.
 - **Modify** `ScreenMap/GMMainForm.cs` + `GMMainForm.Designer.cs` — "Calibrate lens" button + handler.
@@ -405,7 +405,7 @@ git commit -m "Add CalibrationPatternRenderer: chessboard + known inner-corner c
 **Interfaces:**
 - Consumes: nothing new.
 - Produces:
-  - `sealed class LensCalibrationResult` with public fields `bool Success; double Cx, Cy, K1, K2; double RmsReprojPx; string Message;` (`Cx,Cy` are fractions of frame size).
+  - `sealed class LensCalibrationResult` with public fields `bool Success; double Cx, Cy, K1, K2; double RmsReprojPx; string Message; System.Drawing.Bitmap AlignmentOverlay;` (`Cx,Cy` are fractions of frame size; `AlignmentOverlay` is set later by `DetectionService`, null here).
   - `sealed class LensCalibrator` with:
     - `LensCalibrationResult Calibrate(IReadOnlyList<Point2f> detectedCorners, IReadOnlyList<PointF> knownScreenCorners, Size frameSize)` — pairs are 1:1 by index; fits `cx,cy,k1,k2` by nested search.
     - `double MaxAcceptableRmsPx { get; set; } = 6.0;` — success gate.
@@ -508,6 +508,9 @@ public sealed class LensCalibrationResult
     public double K1, K2;
     public double RmsReprojPx = double.MaxValue;
     public string Message = "";
+    /// <summary>Post-fit 50/50 blend of the corrected camera board over the reference board, for
+    /// the user to judge mapping quality. Set by DetectionService; null on failure. Caller disposes.</summary>
+    public System.Drawing.Bitmap AlignmentOverlay;
 }
 
 /// <summary>
@@ -752,16 +755,127 @@ git commit -m "Add LensCalibrator image overload: detect chessboard, orient, fit
 
 ---
 
-## Task 6: DetectionService.CalibrateLens orchestration
+## Task 6: FigurineDetector.RenderAlignmentOverlay (verification blend)
+
+**Files:**
+- Modify: `ScreenMap.Vision/FigurineDetector.cs` (add public method near `Undistort`)
+- Test: `ScreenMap.Tests/LensCalibratorTests.cs` (add two tests)
+
+**Interfaces:**
+- Consumes: the full-model `Undistort` (Task 1), private `DetectMarkerCenters`, `MarkerRenderer.GetFiducialCenters`, `CalibrationPatternRenderer.DrawCalibrationBoard`.
+- Produces: `Bitmap FigurineDetector.RenderAlignmentOverlay(Mat frame, Bitmap referenceView)` — undistorts + warps `frame` to reference geometry using the detector's current lens model + the four ArUco markers, blends 50/50 over `referenceView`; returns null if the markers aren't found. Caller disposes.
+
+- [ ] **Step 1: Write the failing tests**
+
+Add to `LensCalibratorTests.cs`:
+
+```csharp
+[Test]
+public void RenderAlignmentOverlay_WithMarkers_ReturnsBlendAtReferenceSize()
+{
+    var size = new Size(960, 540);
+    using var board = new Bitmap(size.Width, size.Height);
+    using (var g = Graphics.FromImage(board))
+        CalibrationPatternRenderer.DrawCalibrationBoard(g, size);
+    using var bgra = BitmapConverter.ToMat(board);
+    using var frame = bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+
+    using var detector = new FigurineDetector();
+    using var overlay = detector.RenderAlignmentOverlay(frame, board);
+
+    Assert.That(overlay, Is.Not.Null, "markers present -> overlay produced");
+    Assert.That(overlay.Width, Is.EqualTo(size.Width));
+    Assert.That(overlay.Height, Is.EqualTo(size.Height));
+}
+
+[Test]
+public void RenderAlignmentOverlay_NoMarkers_ReturnsNull()
+{
+    using var blank = new Mat(540, 960, MatType.CV_8UC3, Scalar.All(128));
+    using var reference = new Bitmap(960, 540);
+    using var detector = new FigurineDetector();
+    var overlay = detector.RenderAlignmentOverlay(blank, reference);
+
+    Assert.That(overlay, Is.Null, "no markers -> null");
+}
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `dotnet test ScreenMap.Tests/ScreenMap.Tests.csproj --filter "FullyQualifiedName~RenderAlignmentOverlay"`
+Expected: FAIL to compile — `RenderAlignmentOverlay` does not exist.
+
+- [ ] **Step 3: Add the method**
+
+In `FigurineDetector.cs`, add after the `Undistort` overloads:
+
+```csharp
+/// <summary>Undistorts + warps <paramref name="frame"/> to reference geometry using this
+/// detector's current lens model and the four ArUco markers, then blends it 50/50 over
+/// <paramref name="referenceView"/>. Aligned content looks sharp; misalignment ghosts. Returns
+/// null if the markers aren't found. Caller owns/disposes the returned bitmap. Standalone
+/// (own scratch Mats) so it never races the live Detect buffers.</summary>
+public Bitmap RenderAlignmentOverlay(Mat frame, Bitmap referenceView)
+{
+    if (frame == null || frame.Empty() || referenceView == null) return null;
+
+    Mat working = frame;
+    Mat undistortScratch = null;
+    if (Math.Abs(LensDistortionK1) > 0.001 || Math.Abs(LensDistortionK2) > 0.001)
+    {
+        undistortScratch = new Mat();
+        Undistort(frame, undistortScratch, LensCenterXFrac, LensCenterYFrac,
+            LensDistortionK1, LensDistortionK2);
+        working = undistortScratch;
+    }
+    try
+    {
+        var src = DetectMarkerCenters(working);
+        if (src == null) return null;
+
+        int dstW = referenceView.Width, dstH = referenceView.Height;
+        var refCenters = MarkerRenderer.GetFiducialCenters(new SizeF(dstW, dstH));
+        var srcPts = new[] { src[0], src[1], src[2], src[3] };
+        var dstPts = new[] { refCenters[0], refCenters[1], refCenters[2], refCenters[3] };
+        using var h = Cv2.GetPerspectiveTransform(srcPts, dstPts);
+        using var warped = new Mat();
+        Cv2.WarpPerspective(working, warped, h, new OpenCvSharp.Size(dstW, dstH));
+
+        using var refMat = BitmapConverter.ToMat(referenceView);
+        using var refBgr = refMat.Channels() == 4
+            ? refMat.CvtColor(ColorConversionCodes.BGRA2BGR) : refMat.Clone();
+        using var blend = new Mat();
+        Cv2.AddWeighted(warped, 0.5, refBgr, 0.5, 0, blend);
+        return BitmapConverter.ToBitmap(blend);
+    }
+    finally { undistortScratch?.Dispose(); }
+}
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `dotnet test ScreenMap.Tests/ScreenMap.Tests.csproj --filter "FullyQualifiedName~RenderAlignmentOverlay"`
+Expected: PASS both.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add ScreenMap.Vision/FigurineDetector.cs ScreenMap.Tests/LensCalibratorTests.cs
+git commit -m "Add FigurineDetector.RenderAlignmentOverlay: 50/50 corrected-camera-over-reference blend"
+```
+
+---
+
+## Task 7: DetectionService.CalibrateLens orchestration
 
 **Files:**
 - Modify: `ScreenMap.Vision/DetectionService.cs` (constructor field, new method)
 
 **Interfaces:**
-- Consumes: `LensCalibrator`, `CalibrationPatternRenderer`, existing `TryGetLatestFrame`, `_settings`, `_detector`, `_playerViewSize`.
+- Consumes: `LensCalibrator`, `CalibrationPatternRenderer`, `FigurineDetector.RenderAlignmentOverlay` (Task 6), existing `TryGetLatestFrame`, `_settings`, `_detector`, `_playerViewSize`.
 - Produces:
   - Constructor param `Action<bool> showCalibrationPattern = null` — called with `true` to display the board on the player view (and block until visible), `false` to restore the normal view.
-  - `LensCalibrationResult DetectionService.CalibrateLens()`.
+  - `LensCalibrationResult DetectionService.CalibrateLens()` — its `AlignmentOverlay` is the post-fit verification blend (null on failure).
 
 **Note on the render hook:** the UI owns the player view, so the service cannot draw the board itself. The host passes a callback that swaps the player view to the calibration board (`true`) and back (`false`). The service captures a frame while the board is shown.
 
@@ -831,6 +945,17 @@ public LensCalibrationResult CalibrateLens()
             _detector.LensDistortionK2 = result.K2;
             _settings.Save();
             DetectionsUpdated?.Invoke();
+
+            // Verification overlay: warp the just-captured frame with the fitted model over the
+            // ideal board so the user can judge mapping quality. Best-effort — a null overlay
+            // (markers momentarily lost) does not fail an otherwise-good calibration.
+            using (var boardBmp = new Bitmap(_playerViewSize.Width, _playerViewSize.Height))
+            {
+                using (var g = Graphics.FromImage(boardBmp))
+                    CalibrationPatternRenderer.DrawCalibrationBoard(g,
+                        new SizeF(_playerViewSize.Width, _playerViewSize.Height));
+                result.AlignmentOverlay = _detector.RenderAlignmentOverlay(frame, boardBmp);
+            }
             return result;
         }
     }
@@ -860,7 +985,7 @@ git commit -m "Add DetectionService.CalibrateLens: display board, capture, fit, 
 
 ---
 
-## Task 7: "Calibrate lens" button and host wiring
+## Task 8: "Calibrate lens" button and host wiring
 
 **Files:**
 - Modify: `ScreenMap/GMMainForm.Designer.cs` (declare + configure the bar button)
@@ -910,16 +1035,27 @@ private void barButtonItemCalibrateLens_ItemClick(object sender, ItemClickEventA
         return;
 
     Cursor = Cursors.WaitCursor;
-    try
-    {
-        var r = _detectionService.CalibrateLens();
-        UpdateCameraStatus(r.Message);
-    }
+    LensCalibrationResult r;
+    try { r = _detectionService.CalibrateLens(); }
     finally { Cursor = Cursors.Default; }
+
+    UpdateCameraStatus(r.Message);
+
+    // Show the verification blend so the user can judge how well the corrected camera maps.
+    if (r.AlignmentOverlay != null)
+    {
+        using var dlg = new Form { Text = "Calibration alignment — sharp = good, ghosted = re-run",
+            ClientSize = r.AlignmentOverlay.Size, StartPosition = FormStartPosition.CenterParent };
+        using var pic = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom,
+            Image = r.AlignmentOverlay };
+        dlg.Controls.Add(pic);
+        dlg.ShowDialog(this);
+        r.AlignmentOverlay.Dispose();
+    }
 }
 ```
 
-(Adjust `MessageBox`/`ItemClickEventArgs`/`UpdateCameraStatus`/`_detectionService` names to the ones the sibling handler already uses.)
+(Adjust `MessageBox`/`ItemClickEventArgs`/`UpdateCameraStatus`/`_detectionService` names to the ones the sibling handler already uses. `LensCalibrationResult` is in `ScreenMap.Vision`. If the app already has a preview window, show the overlay there instead of the ad-hoc `Form`.)
 
 - [ ] **Step 5: Build the whole solution**
 
@@ -928,7 +1064,7 @@ Expected: Build succeeded.
 
 - [ ] **Step 6: Manual verification**
 
-Launch the app, open the camera preview, aim at the screen, click **Calibrate lens**. Confirm: the checkerboard appears, the status reports `lens calibrated: cx=… cy=… k1=… k2=… (rms …px)`, the normal map returns, and interior ghost detections on a cleared table are reduced versus before. If the board is not detected, reduce glare / refocus and retry.
+Launch the app, open the camera preview, aim at the screen, click **Calibrate lens**. Confirm: the checkerboard appears, the status reports `lens calibrated: cx=… cy=… k1=… k2=… (rms …px)`, the **alignment overlay dialog** shows the corrected camera board blended over the ideal board (sharp = good fit; ghosted/doubled edges = re-run), the normal map returns after closing it, and interior ghost detections on a cleared table are reduced versus before. If the board is not detected, reduce glare / refocus and retry.
 
 - [ ] **Step 7: Commit**
 
@@ -941,9 +1077,10 @@ git commit -m "Add Calibrate lens button and player-view chessboard display"
 
 ## Self-Review Notes
 
-- **Spec coverage:** pattern renderer (§1 → Task 3), the fit (§2 → Tasks 4–5), live apply (§3 → Task 1), persistence (§4 → Task 2), orchestration (§5 → Task 6), UI (§6 → Task 7), data flow (Task 6 wiring). Testing section → tests in Tasks 1–5. Out-of-scope items (p1/p2, k3, dense remap, gray-code, auto-recalib, async) are respected — none introduced.
+- **Spec coverage:** pattern renderer (§1 → Task 3), the fit (§2 → Tasks 4–5), live apply (§3 → Task 1), persistence (§4 → Task 2), orchestration (§5 → Task 7), UI (§6 → Task 8), verification overlay (§7 → Task 6 render + Task 7 wire + Task 8 display), data flow (Task 7 wiring). Testing section → tests in Tasks 1–6. Out-of-scope items (p1/p2, k3, dense remap, gray-code, auto-recalib, async, live blend) are respected — none introduced.
 - **Legacy path:** `AutoTuner.TuneDistortion` and the 3-arg `Undistort` overload are untouched, so `AutoTunerTests` stays green (Task 1 Step 7 verifies).
-- **Type consistency:** `LensCalibrationResult` fields (`Cx,Cy,K1,K2,RmsReprojPx,Message`), the two `Calibrate` overloads, `CornersWide/CornersHigh`, `GetBoardCorners(out Size)`, and the new `FigurineDetector`/`CameraSettings` members are named identically wherever referenced across tasks.
-- **Known implementation risk:** `Cv2.FindChessboardCornersSB` availability varies by OpenCvSharp build — Task 5 falls back to `FindChessboardCorners` + `CornerSubPix`. The `showCalibrationPattern` callback in Task 7 assumes the players-map control is the surface the camera films; confirm during Step 1/3.
+- **Type consistency:** `LensCalibrationResult` fields (`Cx,Cy,K1,K2,RmsReprojPx,Message,AlignmentOverlay`), the two `Calibrate` overloads, `RenderAlignmentOverlay(Mat,Bitmap)`, `CornersWide/CornersHigh`, `GetBoardCorners(out Size)`, and the new `FigurineDetector`/`CameraSettings` members are named identically wherever referenced across tasks.
+- **Overlay ownership:** `RenderAlignmentOverlay` (Task 6) and `CalibrateLens` (Task 7) return the bitmap to the caller; the UI handler (Task 8) disposes it after the dialog closes.
+- **Known implementation risk:** `Cv2.FindChessboardCornersSB` availability varies by OpenCvSharp build — Task 5 falls back to `FindChessboardCorners` + `CornerSubPix`. The `showCalibrationPattern` callback in Task 8 assumes the players-map control is the surface the camera films; confirm during Step 1/3.
 ```
 
