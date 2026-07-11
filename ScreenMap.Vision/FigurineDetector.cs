@@ -242,7 +242,12 @@ public sealed class FigurineDetector : IDisposable
 
         // Mask out the fiducial regions (centered on the reference markers, wherever they
         // are) — those always differ between the rendered view and the warped camera frame.
-        MaskAround(_thresh, refCenters.Values, 160);
+        // The half-extent only needs to cover the fiducial (black square + quiet + ring is
+        // ~118 px in the 960x540 reference) plus a registration/glare margin. The old 160
+        // blanked a 320 px square per corner (~275x225 px of playable area), swallowing
+        // figurines placed near the corners; 100 keeps the marker covered while reclaiming
+        // that corner play area. Raise it if marker-halo false positives reappear at corners.
+        MaskAround(_thresh, refCenters.Values, 100);
 
         // Apply a Closing operation to bridge gaps and connect fragmented reflections of a single figurine
         using var closeKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(15, 15));
