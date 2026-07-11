@@ -212,6 +212,30 @@ public class AutoTunerTests
     }
 
     [Test]
+    public void Detector_OffCenterK2_UndistortsAndStillDetects()
+    {
+        var (frame, view) = LoadCapture("20260531-185301");
+        using (frame)
+        using (view)
+        {
+            // Full model: off-center principal point + second radial term must not break the pipeline.
+            using var tuned = new FigurineDetector
+            {
+                DiffThreshold = 80,
+                MinBlobAreaPx = 1500,
+                LensDistortionK1 = 0.05,
+                LensDistortionK2 = 0.01,
+                LensCenterXFrac = 0.52,
+                LensCenterYFrac = 0.48
+            };
+            var status = tuned.Detect(frame, view, out var dets);
+
+            Assert.That(status, Is.EqualTo(DetectStatus.Ok), "markers still found after full undistortion");
+            Assert.That(dets.Length, Is.GreaterThanOrEqualTo(1), "the token survives the full undistort path");
+        }
+    }
+
+    [Test]
     public void Tune_MockFigurine_ReportsSuccess()
     {
         var size = new System.Drawing.Size(960, 540);
