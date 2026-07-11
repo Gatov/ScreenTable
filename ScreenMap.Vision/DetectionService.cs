@@ -124,9 +124,9 @@ public sealed class DetectionService : IDisposable
         if (_showCalibrationPattern == null)
             return new LensCalibrationResult { Success = false, Message = "calibration display not available" };
 
-        _showCalibrationPattern(true);
         try
         {
+            _showCalibrationPattern(true);
             if (!TryGetLatestFrame(out var frame))
                 return new LensCalibrationResult { Success = false, Message = "no camera frame — open the preview first" };
 
@@ -156,7 +156,16 @@ public sealed class DetectionService : IDisposable
                     using (var g = Graphics.FromImage(boardBmp))
                         CalibrationPatternRenderer.DrawCalibrationBoard(g,
                             new SizeF(_playerViewSize.Width, _playerViewSize.Height));
-                    result.AlignmentOverlay = _detector.RenderAlignmentOverlay(frame, boardBmp);
+                    using (var overlayDetector = new FigurineDetector
+                    {
+                        LensDistortionK1 = result.K1,
+                        LensDistortionK2 = result.K2,
+                        LensCenterXFrac = result.Cx,
+                        LensCenterYFrac = result.Cy
+                    })
+                    {
+                        result.AlignmentOverlay = overlayDetector.RenderAlignmentOverlay(frame, boardBmp);
+                    }
                 }
                 return result;
             }

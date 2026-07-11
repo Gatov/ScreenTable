@@ -173,6 +173,47 @@ public class LensCalibratorTests
         Assert.That(r.RmsReprojPx, Is.LessThan(3.0));
     }
 
+    // Cross-checks that CalibrationPatternRenderer's analytic corner coordinates (used as the
+    // "known" side of the fit) actually correspond to what OpenCV detects on the rendered board.
+    // Matches by nearest neighbor rather than index, since detection order/orientation is not
+    // guaranteed to line up with the analytic row-major order.
+    [Test]
+    public void GetBoardCorners_MatchesOpenCvDetectedCorners()
+    {
+        var size = new System.Drawing.Size(960, 540);
+        using var bmp = new Bitmap(size.Width, size.Height);
+        using (var g = Graphics.FromImage(bmp))
+            CalibrationPatternRenderer.DrawCalibrationBoard(g, size);
+
+        using var bgra = BitmapConverter.ToMat(bmp);
+        using var gray = bgra.CvtColor(ColorConversionCodes.BGRA2GRAY);
+        var patternSize = new OpenCvSharp.Size(
+            CalibrationPatternRenderer.CornersWide, CalibrationPatternRenderer.CornersHigh);
+        bool found = Cv2.FindChessboardCorners(gray, patternSize, out var detected,
+            ChessboardFlags.AdaptiveThresh | ChessboardFlags.NormalizeImage);
+
+        Assert.That(found, Is.True, "the rendered board is detectable by OpenCV");
+
+        var analytic = CalibrationPatternRenderer.GetBoardCorners(new SizeF(960, 540), out _);
+
+        Assert.That(detected.Length, Is.EqualTo(analytic.Count),
+            "OpenCV detects the same number of corners as the analytic grid");
+
+        const double tolerancePx = 2.0;
+        foreach (var a in analytic)
+        {
+            double best = double.MaxValue;
+            foreach (var d in detected)
+            {
+                double dx = d.X - a.X, dy = d.Y - a.Y;
+                double dist = System.Math.Sqrt(dx * dx + dy * dy);
+                if (dist < best) best = dist;
+            }
+            Assert.That(best, Is.LessThan(tolerancePx),
+                $"analytic corner ({a.X:F1},{a.Y:F1}) has a detected corner within {tolerancePx}px");
+        }
+    }
+
     [Test]
     public void RenderAlignmentOverlay_WithMarkers_ReturnsBlendAtReferenceSize()
     {

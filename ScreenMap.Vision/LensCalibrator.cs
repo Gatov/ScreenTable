@@ -71,6 +71,8 @@ public sealed class LensCalibrator
         double bestObjective = bestRms + RegularizationLambda * (best[2] * best[2] + best[3] * best[3]);
 
         const int samples = 5, passes = 3;
+        double[] origLo = (double[])lo.Clone();
+        double[] origHi = (double[])hi.Clone();
         for (int pass = 0; pass < passes; pass++)
         {
             double[] step = new double[4];
@@ -99,7 +101,8 @@ public sealed class LensCalibrator
             for (int a = 0; a < 4; a++)
             {
                 double nlo = best[a] - step[a], nhi = best[a] + step[a];
-                lo[a] = nlo; hi[a] = nhi;
+                lo[a] = Math.Max(origLo[a], nlo);
+                hi[a] = Math.Min(origHi[a], nhi);
             }
         }
 
@@ -133,7 +136,8 @@ public sealed class LensCalibrator
         for (int i = 0; i < detArr.Length; i++) detArr[i] = detected[i];
         using var idealMat = new Mat();
         Cv2.UndistortPoints(InputArray.Create(detArr), idealMat, K, dist);
-        idealMat.GetArray(out Point2f[] ideal);
+        if (!idealMat.GetArray(out Point2f[] ideal))
+            throw new InvalidOperationException("UndistortPoints result Mat layout mismatch");
 
         using var H = Cv2.FindHomography(InputArray.Create(ideal), InputArray.Create(known));
         if (H.Empty()) return double.MaxValue;
