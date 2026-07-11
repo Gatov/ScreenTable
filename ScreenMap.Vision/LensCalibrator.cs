@@ -129,4 +129,58 @@ public sealed class LensCalibrator
         }
         return Math.Sqrt(sum / mapped.Length);
     }
+
+    /// <summary>Detects the chessboard in <paramref name="frame"/>, aligns its corner order to
+    /// <paramref name="knownScreenCorners"/> (row-major, top-left first), and fits the lens model.</summary>
+    public LensCalibrationResult Calibrate(Mat frame, IReadOnlyList<PointF> knownScreenCorners,
+        Size innerCornersRC)
+    {
+        if (frame == null || frame.Empty())
+            return new LensCalibrationResult { Success = false, Message = "no camera frame" };
+
+        using var gray = frame.Channels() == 1 ? frame.Clone() : frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        var pattern = new OpenCvSharp.Size(innerCornersRC.Width, innerCornersRC.Height);
+
+        Point2f[] found;
+        bool ok;
+        try
+        {
+            ok = Cv2.FindChessboardCornersSB(gray, pattern, out found);
+        }
+        catch (OpenCvSharpException)
+        {
+            ok = false; found = System.Array.Empty<Point2f>();
+        }
+        if (!ok || found.Length != pattern.Width * pattern.Height)
+        {
+            ok = Cv2.FindChessboardCorners(gray, pattern, out found,
+                ChessboardFlags.AdaptiveThresh | ChessboardFlags.NormalizeImage);
+            if (ok)
+                found = Cv2.CornerSubPix(gray, found, new OpenCvSharp.Size(11, 11),
+                    new OpenCvSharp.Size(-1, -1),
+                    new TermCriteria(CriteriaTypes.Eps | CriteriaTypes.MaxIter, 30, 0.01));
+        }
+        if (!ok || found.Length != pattern.Width * pattern.Height)
+            return new LensCalibrationResult
+            {
+                Success = false,
+                Message = "chessboard not found — clear the table, reduce glare, keep the whole board in view"
+            };
+
+        var oriented = OrientToTopLeft(found);
+        return Calibrate(oriented, knownScreenCorners, new Size(frame.Width, frame.Height));
+    }
+
+    // FindChessboardCorners yields the grid with a 180-degree ambiguity (reversed or not, never
+    // transposed). Normalize so index 0 is the corner nearest the frame's top-left.
+    private static IReadOnlyList<Point2f> OrientToTopLeft(Point2f[] found)
+    {
+        Point2f first = found[0], last = found[found.Length - 1];
+        double d0 = first.X * first.X + first.Y * first.Y;      // dist^2 from (0,0)
+        double dN = last.X * last.X + last.Y * last.Y;
+        if (d0 <= dN) return found;
+        var rev = new Point2f[found.Length];
+        for (int i = 0; i < found.Length; i++) rev[i] = found[found.Length - 1 - i];
+        return rev;
+    }
 }
