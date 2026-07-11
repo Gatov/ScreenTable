@@ -207,7 +207,7 @@ namespace ScreenMap
             {
                 using var dlg = new Form
                 {
-                    Text = "Calibration alignment — sharp = good, ghosted = re-run",
+                    Text = result.Message + " — sharp = good, ghosted = re-run",
                     ClientSize = result.AlignmentOverlay.Size,
                     StartPosition = FormStartPosition.CenterParent
                 };
@@ -220,6 +220,15 @@ namespace ScreenMap
                 dlg.Controls.Add(pic);
                 dlg.ShowDialog(this);
                 result.AlignmentOverlay.Dispose();
+            }
+            else
+            {
+                // No overlay to fall back on (calibration failed, or no camera frame was
+                // available) — the modal MessageBox is the user's ONLY guaranteed-visible
+                // feedback, since the periodic status-bar update would otherwise overwrite
+                // result.Message within one detection-timer tick.
+                MessageBox.Show(this, result.Message, "Calibrate lens",
+                    MessageBoxButtons.OK, result.Success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             }
         }
 
