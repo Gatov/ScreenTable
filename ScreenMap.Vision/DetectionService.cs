@@ -68,6 +68,9 @@ public sealed class DetectionService : IDisposable
         _detector.MinObjectCells = settings.MinObjectCells;
         _detector.DiffThreshold = settings.DiffThreshold;
         _detector.LensDistortionK1 = settings.LensDistortionK1;
+        _detector.LensDistortionK2 = settings.LensDistortionK2;
+        _detector.LensCenterXFrac = settings.LensCenterXFrac;
+        _detector.LensCenterYFrac = settings.LensCenterYFrac;
         _detector.ExpectedCount = settings.ExpectedFigurines;
         ReconcileCamera();
         DetectionsUpdated?.Invoke();
