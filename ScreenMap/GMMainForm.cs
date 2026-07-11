@@ -93,7 +93,11 @@ namespace ScreenMap
                 size => SafeInvoke(() => _controller.RenderSnapshotBitmap(size, includeDetections: false)),
                 size => SafeInvoke(() => _controller.GetSnapshotViewRect(size)),
                 CameraSnapshotSize,
-                size => SafeInvoke(() => _controller.GetPixelsPerCell(size)));
+                size => SafeInvoke(() => _controller.GetPixelsPerCell(size)),
+                // Called synchronously from the Calibrate-lens click handler on the UI thread,
+                // so no Invoke/SafeInvoke marshaling is needed here (unlike the callbacks above,
+                // which the background detection timer also calls).
+                show => _controller.SetShowCalibrationBoard(show));
             _detectionService.DetectionsUpdated += OnDetectionsUpdated;
             _detectionService.Apply(_cameraSettings);
             UpdateCameraStatus();
@@ -123,6 +127,13 @@ namespace ScreenMap
             // TEMP DIAGNOSTIC: show per-axis pixels-per-cell for the detection snapshot.
             var (ppx, ppy) = _controller.GetPixelsPerCellXY(CameraSnapshotSize);
             barStaticItemCameraStatus.Caption = $"Camera: {text} | ppcXY={ppx:0}/{ppy:0}";
+        }
+
+        // One-shot status override for actions (like lens calibration) whose outcome message is
+        // more useful to the user than the periodic detection-cycle status it would otherwise show.
+        private void UpdateCameraStatus(string message)
+        {
+            barStaticItemCameraStatus.Caption = $"Camera: {message}";
         }
 
         private void barEditItemMinis_EditValueChanged(object sender, EventArgs e)
@@ -174,6 +185,42 @@ namespace ScreenMap
             if (prompt != DialogResult.OK) return;
 
             RunAutoTune(() => _detectionService.AutoTuneSensitivity(), "Auto-sensitivity");
+        }
+
+        private void barButtonItemCalibrateLens_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
+        {
+            var prompt = MessageBox.Show(this,
+                "Clear the table. A checkerboard will appear on the screen — keep the camera still " +
+                "and glare low, then click OK. Calibration will straighten the whole map.",
+                "Calibrate lens", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
+            if (prompt != DialogResult.OK) return;
+
+            Cursor = Cursors.WaitCursor;
+            LensCalibrationResult result;
+            try { result = _detectionService.CalibrateLens(); }
+            finally { Cursor = Cursors.Default; }
+
+            UpdateCameraStatus(result.Message);
+
+            // Show the verification blend so the user can judge how well the corrected camera maps.
+            if (result.AlignmentOverlay != null)
+            {
+                using var dlg = new Form
+                {
+                    Text = "Calibration alignment — sharp = good, ghosted = re-run",
+                    ClientSize = result.AlignmentOverlay.Size,
+                    StartPosition = FormStartPosition.CenterParent
+                };
+                using var pic = new PictureBox
+                {
+                    Dock = DockStyle.Fill,
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    Image = result.AlignmentOverlay
+                };
+                dlg.Controls.Add(pic);
+                dlg.ShowDialog(this);
+                result.AlignmentOverlay.Dispose();
+            }
         }
 
         // Shared wait-cursor + failure-reporting wrapper for the two one-shot auto-tune buttons.

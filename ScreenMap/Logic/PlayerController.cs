@@ -68,6 +68,17 @@ public class PlayerController
 
     public PlayersMap PlayersMap => _playersMap;
 
+    /// <summary>Swaps the player-facing view between the normal map and the lens-calibration
+    /// chessboard, then forces an immediate repaint so a frame grabbed right after this call
+    /// shows the new content. Must be called on the UI thread.</summary>
+    public void SetShowCalibrationBoard(bool show)
+    {
+        if (_mapView == null) return;
+        _mapView.ShowCalibrationBoard = show;
+        _mapView.Invalidate();
+        _mapView.Update();
+    }
+
     public byte[] RenderSnapshotPng(Size size)
     {
         using var bitmap = _playersMap?.RenderSnapshot(size);
