@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using Newtonsoft.Json;
@@ -5,6 +6,8 @@ using NUnit.Framework;
 using OpenCvSharp;
 using OpenCvSharp.Extensions;
 using ScreenMap.Vision;
+using Point2f = OpenCvSharp.Point2f;
+using Size = System.Drawing.Size;
 
 namespace ScreenMap.Tests;
 
@@ -54,5 +57,67 @@ public class LensCalibratorTests
 
         Assert.That(found, Is.True, "the rendered board is detectable by OpenCV");
         Assert.That(pts.Length, Is.EqualTo(patternSize.Width * patternSize.Height));
+    }
+
+    // Forward radial distortion in normalized space (the model UndistortPoints inverts):
+    // x_d = x_u * (1 + k1 r^2 + k2 r^4),  r^2 = x_u^2 + y_u^2.  Then map to pixels via K.
+    private static List<Point2f> SynthesizeDetectedCorners(
+        IReadOnlyList<PointF> knownScreen, Size frame,
+        double cxFrac, double cyFrac, double k1, double k2)
+    {
+        double fx = frame.Width, fy = frame.Width;
+        double cx = cxFrac * frame.Width, cy = cyFrac * frame.Height;
+
+        // A fixed, mild homography from screen space to normalized ideal space (an arbitrary but
+        // invertible nuisance the fit solves for). Here: center and scale the screen coordinates.
+        double sw = frame.Width, sh = frame.Height;
+        var detected = new List<Point2f>(knownScreen.Count);
+        foreach (var p in knownScreen)
+        {
+            // screen -> normalized ideal (undistorted)
+            double xu = (p.X / sw) - 0.5;
+            double yu = (p.Y / sh) - 0.5;
+            double r2 = xu * xu + yu * yu;
+            double f = 1 + k1 * r2 + k2 * r2 * r2;
+            double xd = xu * f, yd = yu * f;
+            // normalized distorted -> pixel
+            detected.Add(new Point2f((float)(fx * xd + cx), (float)(fy * yd + cy)));
+        }
+        return detected;
+    }
+
+    [Test]
+    public void Calibrate_ZeroDistortion_RecoversCenteredNoDistortion()
+    {
+        var frame = new Size(1280, 720);
+        var known = CalibrationPatternRenderer.GetBoardCorners(new SizeF(960, 540), out _);
+        var detected = SynthesizeDetectedCorners(known, frame, 0.5, 0.5, 0.0, 0.0);
+
+        var r = new LensCalibrator().Calibrate(detected, known, frame);
+
+        Assert.That(r.Success, Is.True);
+        Assert.That(r.K1, Is.EqualTo(0.0).Within(0.01));
+        Assert.That(r.K2, Is.EqualTo(0.0).Within(0.02));
+        Assert.That(r.Cx, Is.EqualTo(0.5).Within(0.02));
+        Assert.That(r.Cy, Is.EqualTo(0.5).Within(0.02));
+        Assert.That(r.RmsReprojPx, Is.LessThan(1.0));
+    }
+
+    [Test]
+    public void Calibrate_OffCenterBarrel_RecoversKnownParameters()
+    {
+        var frame = new Size(1280, 720);
+        var known = CalibrationPatternRenderer.GetBoardCorners(new SizeF(960, 540), out _);
+        const double cx = 0.54, cy = 0.47, k1 = 0.12, k2 = 0.03;
+        var detected = SynthesizeDetectedCorners(known, frame, cx, cy, k1, k2);
+
+        var r = new LensCalibrator().Calibrate(detected, known, frame);
+
+        Assert.That(r.Success, Is.True);
+        Assert.That(r.K1, Is.EqualTo(k1).Within(0.02), "recovers k1");
+        Assert.That(r.K2, Is.EqualTo(k2).Within(0.03), "recovers k2");
+        Assert.That(r.Cx, Is.EqualTo(cx).Within(0.03), "recovers off-center cx");
+        Assert.That(r.Cy, Is.EqualTo(cy).Within(0.03), "recovers off-center cy");
+        Assert.That(r.RmsReprojPx, Is.LessThan(1.5));
     }
 }
