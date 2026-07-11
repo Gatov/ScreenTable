@@ -10,6 +10,7 @@ public sealed class DetectionService : IDisposable
     private readonly Func<Size, Bitmap> _renderPlayerView;
     private readonly Func<Size, RectangleF> _getViewRect;
     private readonly Func<Size, float> _getPixelsPerCell;
+    private readonly Action<bool> _showCalibrationPattern;
     private readonly Size _playerViewSize;
     private readonly DetectionStore _store;
     private readonly FigurineDetector _detector = new();
@@ -51,13 +52,15 @@ public sealed class DetectionService : IDisposable
 
     public DetectionService(DetectionStore store, Func<Size, Bitmap> renderPlayerView,
         Func<Size, RectangleF> getViewRect, Size playerViewSize,
-        Func<Size, float> getPixelsPerCell = null)
+        Func<Size, float> getPixelsPerCell = null,
+        Action<bool> showCalibrationPattern = null)
     {
         _store = store;
         _renderPlayerView = renderPlayerView;
         _getViewRect = getViewRect;
         _getPixelsPerCell = getPixelsPerCell;
         _playerViewSize = playerViewSize;
+        _showCalibrationPattern = showCalibrationPattern;
     }
 
     // Must be called on the UI thread (serializes with SetPreviewActive).
@@ -107,6 +110,62 @@ public sealed class DetectionService : IDisposable
             _detector.MinObjectCells = _settings.MinObjectCells;
             _detector.MinBlobAreaPx = _settings.MinBlobAreaPx;
         });
+
+    /// <summary>
+    /// Runs lens calibration: displays a chessboard on the player view, captures a frame, fits the
+    /// lens model (k1,k2 about a solved off-center principal point) against the board's known screen
+    /// corners, writes it into settings, applies it to the live detector, and persists. Restores the
+    /// normal player view before returning. Call on the UI thread.
+    /// </summary>
+    public LensCalibrationResult CalibrateLens()
+    {
+        if (_settings == null)
+            return new LensCalibrationResult { Success = false, Message = "camera not configured yet" };
+        if (_showCalibrationPattern == null)
+            return new LensCalibrationResult { Success = false, Message = "calibration display not available" };
+
+        _showCalibrationPattern(true);
+        try
+        {
+            if (!TryGetLatestFrame(out var frame))
+                return new LensCalibrationResult { Success = false, Message = "no camera frame — open the preview first" };
+
+            using (frame)
+            {
+                var known = CalibrationPatternRenderer.GetBoardCorners(
+                    new SizeF(_playerViewSize.Width, _playerViewSize.Height), out var rc);
+                var result = new LensCalibrator().Calibrate(frame, known, rc);
+                if (!result.Success) return result;
+
+                _settings.LensCenterXFrac = result.Cx;
+                _settings.LensCenterYFrac = result.Cy;
+                _settings.LensDistortionK1 = result.K1;
+                _settings.LensDistortionK2 = result.K2;
+                _detector.LensCenterXFrac = result.Cx;
+                _detector.LensCenterYFrac = result.Cy;
+                _detector.LensDistortionK1 = result.K1;
+                _detector.LensDistortionK2 = result.K2;
+                _settings.Save();
+                DetectionsUpdated?.Invoke();
+
+                // Verification overlay: warp the just-captured frame with the fitted model over the
+                // ideal board so the user can judge mapping quality. Best-effort — a null overlay
+                // (markers momentarily lost) does not fail an otherwise-good calibration.
+                using (var boardBmp = new Bitmap(_playerViewSize.Width, _playerViewSize.Height))
+                {
+                    using (var g = Graphics.FromImage(boardBmp))
+                        CalibrationPatternRenderer.DrawCalibrationBoard(g,
+                            new SizeF(_playerViewSize.Width, _playerViewSize.Height));
+                    result.AlignmentOverlay = _detector.RenderAlignmentOverlay(frame, boardBmp);
+                }
+                return result;
+            }
+        }
+        finally
+        {
+            _showCalibrationPattern(false);
+        }
+    }
 
     // Shared plumbing for the two auto-tune buttons: grab a frame + reference view, run the given
     // sweep, and on success let the caller commit the result into settings/detector before saving.
