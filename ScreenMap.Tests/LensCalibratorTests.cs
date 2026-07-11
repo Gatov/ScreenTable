@@ -172,4 +172,33 @@ public class LensCalibratorTests
             "undistorted image under real perspective -> ~zero k2");
         Assert.That(r.RmsReprojPx, Is.LessThan(3.0));
     }
+
+    [Test]
+    public void RenderAlignmentOverlay_WithMarkers_ReturnsBlendAtReferenceSize()
+    {
+        var size = new Size(960, 540);
+        using var board = new Bitmap(size.Width, size.Height);
+        using (var g = Graphics.FromImage(board))
+            CalibrationPatternRenderer.DrawCalibrationBoard(g, size);
+        using var bgra = BitmapConverter.ToMat(board);
+        using var frame = bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+
+        using var detector = new FigurineDetector();
+        using var overlay = detector.RenderAlignmentOverlay(frame, board);
+
+        Assert.That(overlay, Is.Not.Null, "markers present -> overlay produced");
+        Assert.That(overlay.Width, Is.EqualTo(size.Width));
+        Assert.That(overlay.Height, Is.EqualTo(size.Height));
+    }
+
+    [Test]
+    public void RenderAlignmentOverlay_NoMarkers_ReturnsNull()
+    {
+        using var blank = new Mat(540, 960, MatType.CV_8UC3, Scalar.All(128));
+        using var reference = new Bitmap(960, 540);
+        using var detector = new FigurineDetector();
+        var overlay = detector.RenderAlignmentOverlay(blank, reference);
+
+        Assert.That(overlay, Is.Null, "no markers -> null");
+    }
 }

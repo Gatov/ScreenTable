@@ -496,6 +496,47 @@ public sealed class FigurineDetector : IDisposable
     public static void Undistort(Mat src, Mat dst, double k1)
         => Undistort(src, dst, 0.5, 0.5, k1, 0.0);
 
+    /// <summary>Undistorts + warps <paramref name="frame"/> to reference geometry using this
+    /// detector's current lens model and the four ArUco markers, then blends it 50/50 over
+    /// <paramref name="referenceView"/>. Aligned content looks sharp; misalignment ghosts. Returns
+    /// null if the markers aren't found. Caller owns/disposes the returned bitmap. Standalone
+    /// (own scratch Mats) so it never races the live Detect buffers.</summary>
+    public Bitmap RenderAlignmentOverlay(Mat frame, Bitmap referenceView)
+    {
+        if (frame == null || frame.Empty() || referenceView == null) return null;
+
+        Mat working = frame;
+        Mat undistortScratch = null;
+        if (Math.Abs(LensDistortionK1) > 0.001 || Math.Abs(LensDistortionK2) > 0.001)
+        {
+            undistortScratch = new Mat();
+            Undistort(frame, undistortScratch, LensCenterXFrac, LensCenterYFrac,
+                LensDistortionK1, LensDistortionK2);
+            working = undistortScratch;
+        }
+        try
+        {
+            var src = DetectMarkerCenters(working);
+            if (src == null) return null;
+
+            int dstW = referenceView.Width, dstH = referenceView.Height;
+            var refCenters = MarkerRenderer.GetFiducialCenters(new SizeF(dstW, dstH));
+            var srcPts = new[] { src[0], src[1], src[2], src[3] };
+            var dstPts = new[] { refCenters[0], refCenters[1], refCenters[2], refCenters[3] };
+            using var h = Cv2.GetPerspectiveTransform(srcPts, dstPts);
+            using var warped = new Mat();
+            Cv2.WarpPerspective(working, warped, h, new OpenCvSharp.Size(dstW, dstH));
+
+            using var refMat = BitmapConverter.ToMat(referenceView);
+            using var refBgr = refMat.Channels() == 4
+                ? refMat.CvtColor(ColorConversionCodes.BGRA2BGR) : refMat.Clone();
+            using var blend = new Mat();
+            Cv2.AddWeighted(warped, 0.5, refBgr, 0.5, 0, blend);
+            return BitmapConverter.ToBitmap(blend);
+        }
+        finally { undistortScratch?.Dispose(); }
+    }
+
     private static void EnsureMat(ref Mat mat, int rows, int cols, MatType type)
     {
         if (mat != null && !mat.IsDisposed && mat.Rows == rows && mat.Cols == cols && mat.Type() == type)
