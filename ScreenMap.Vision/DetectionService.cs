@@ -32,6 +32,9 @@ public sealed class DetectionService : IDisposable
     // Latest grabbed frame, published for the preview window. Guarded by _frameLock.
     private readonly object _frameLock = new();
     private Mat _latestFrame;
+    // UTC time the current _latestFrame was grabbed from the camera. Lets calibration skip frames
+    // captured before the chessboard was displayed (display + camera pipeline latency). Guarded by _frameLock.
+    private DateTime _latestFrameUtc = DateTime.MinValue;
 
     // Latest isolated figurine crops (Mats), published for the standalone preview window.
     // Guarded by _cropLock. Produced only while a consumer wants them (preview open, or the
@@ -42,6 +45,12 @@ public sealed class DetectionService : IDisposable
     // When a preview is open we grab fast (so the feed is smooth) but still only run
     // the (expensive) detection pipeline once per configured interval.
     private const int PreviewTickMs = 66;
+
+    // Board-display -> camera settle: calibration ignores frames grabbed within this window after
+    // the chessboard is shown, so a stale pre-board frame isn't fitted. Must exceed the display
+    // refresh + camera exposure/transport latency. Followed by an overall capture timeout.
+    private const int CalibrationSettleMs = 500;
+    private const int CalibrationCaptureTimeoutMs = 4000;
 
     public event Action DetectionsUpdated;
     public DetectionStore Store => _store;
@@ -126,9 +135,19 @@ public sealed class DetectionService : IDisposable
 
         try
         {
+            var shownAtUtc = DateTime.UtcNow;
             _showCalibrationPattern(true);
-            if (!TryGetLatestFrame(out var frame))
-                return new LensCalibrationResult { Success = false, Message = "no camera frame — open the preview first" };
+            // Wait for a frame the camera grabbed at least CalibrationSettleMs AFTER the board went
+            // up — long enough for the screen to repaint and the (latency-buffered) camera to
+            // actually film the board. Grabbing the latest frame immediately returns the pre-board
+            // image ("chessboard not found"). The grab timer keeps publishing on its own thread.
+            if (!TryGetFrameAfter(shownAtUtc.AddMilliseconds(CalibrationSettleMs),
+                    CalibrationCaptureTimeoutMs, out var frame))
+                return new LensCalibrationResult
+                {
+                    Success = false,
+                    Message = "no fresh camera frame — open the preview and keep the camera running, then retry"
+                };
 
             using (frame)
             {
@@ -458,6 +477,7 @@ public sealed class DetectionService : IDisposable
             }
             if (_latestFrame == null) _latestFrame = frame.Clone();
             else frame.CopyTo(_latestFrame);
+            _latestFrameUtc = DateTime.UtcNow;
         }
     }
 
@@ -467,6 +487,31 @@ public sealed class DetectionService : IDisposable
         {
             _latestFrame?.Dispose();
             _latestFrame = null;
+            _latestFrameUtc = DateTime.MinValue;
+        }
+    }
+
+    /// <summary>Spins (briefly) until the camera publishes a frame grabbed at or after
+    /// <paramref name="notBeforeUtc"/>, then clones it out (caller disposes). Returns false on
+    /// timeout. Calibration uses this to discard stale frames captured before the chessboard was
+    /// displayed — the settle margin baked into <paramref name="notBeforeUtc"/> must exceed the
+    /// display-refresh + camera-exposure/transport latency. The grabbing timer runs on its own
+    /// thread, so this UI-thread spin does not stall frame production.</summary>
+    private bool TryGetFrameAfter(DateTime notBeforeUtc, int timeoutMs, out Mat frame)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (true)
+        {
+            lock (_frameLock)
+            {
+                if (_latestFrame != null && !_latestFrame.Empty() && _latestFrameUtc >= notBeforeUtc)
+                {
+                    frame = _latestFrame.Clone();
+                    return true;
+                }
+            }
+            if (DateTime.UtcNow >= deadline) { frame = null; return false; }
+            System.Threading.Thread.Sleep(30);
         }
     }
 
