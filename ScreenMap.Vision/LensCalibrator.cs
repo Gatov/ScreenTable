@@ -32,6 +32,18 @@ public sealed class LensCalibrator
     /// <summary>Fit is rejected above this reprojection RMS (screen pixels).</summary>
     public double MaxAcceptableRmsPx { get; set; } = 6.0;
 
+    /// <summary>
+    /// Tikhonov weight applied to (k1^2 + k2^2) when the search selects among candidate fits. The
+    /// single-plane objective is otherwise ill-posed: a fraction-of-a-pixel board-rasterization or
+    /// detector bias can be "explained away" by a small, spurious amount of distortion for a tiny
+    /// (sub-1%) RMS improvement over the true zero-distortion optimum. This penalty makes the search
+    /// require real evidence (many pixels of RMS improvement) before it will report nonzero k1/k2,
+    /// while barely nudging a genuinely-distorted fit, where the RMS gain from correct k1/k2 is large.
+    /// Does not affect the reported <see cref="LensCalibrationResult.RmsReprojPx"/>, which is always
+    /// the pure (unpenalized) reprojection RMS of the winning candidate.
+    /// </summary>
+    public double RegularizationLambda { get; set; } = 2.0;
+
     public LensCalibrationResult Calibrate(IReadOnlyList<Point2f> detectedCorners,
         IReadOnlyList<PointF> knownScreenCorners, Size frameSize)
     {
@@ -52,7 +64,11 @@ public sealed class LensCalibrator
         // competes fairly against the grid samples. Without this, the coarse per-axis grids (which
         // do not necessarily land exactly on 0.5/0.0) could never select the initial guess even
         // when it is the true optimum, since it would never be evaluated against the objective.
+        // The search selects on the Tikhonov-penalized objective (rms + lambda*(k1^2+k2^2)) so that
+        // spurious sub-pixel-scale distortion is only reported when it buys a real RMS improvement;
+        // bestRms/bestObjective are tracked separately so the reported metric stays the pure RMS.
         double bestRms = Reproject(detected, known, frameSize, best[0], best[1], best[2], best[3]);
+        double bestObjective = bestRms + RegularizationLambda * (best[2] * best[2] + best[3] * best[3]);
 
         const int samples = 5, passes = 3;
         for (int pass = 0; pass < passes; pass++)
@@ -70,8 +86,10 @@ public sealed class LensCalibrator
                 double k1 = lo[2] + i2 * step[2];
                 double k2 = lo[3] + i3 * step[3];
                 double rms = Reproject(detected, known, frameSize, cxF, cyF, k1, k2);
-                if (rms < bestRms)
+                double objective = rms + RegularizationLambda * (k1 * k1 + k2 * k2);
+                if (objective < bestObjective)
                 {
+                    bestObjective = objective;
                     bestRms = rms;
                     best[0] = cxF; best[1] = cyF; best[2] = k1; best[3] = k2;
                 }
