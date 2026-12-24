@@ -19,6 +19,7 @@ public class CameraSettingsForm : Form
     private readonly TrackBar _distortionSlider;
     private readonly Label _distortionLabel;
     private readonly CheckBox _enabledCheck;
+    private readonly CheckBox _lockExposureCheck;
     private readonly CheckBox _showGmCheck;
     private readonly CheckBox _showFiguresCheck;
 
@@ -177,6 +178,15 @@ public class CameraSettingsForm : Form
         detectLayout.Controls.Add(_distortionSlider);
         UpdateDistortionLabel();
 
+        _lockExposureCheck = new CheckBox
+        {
+            Text = "Lock camera exposure (set 3 s after the camera starts)",
+            AutoSize = true,
+            Margin = new Padding(0, 4, 0, 4),
+            Checked = settings.LockExposure
+        };
+        detectLayout.Controls.Add(_lockExposureCheck);
+
         detectGroup.Controls.Add(detectLayout);
         root.Controls.Add(detectGroup);
 
@@ -269,6 +279,7 @@ public class CameraSettingsForm : Form
         _settings.DiffThreshold = threshold;
         _settings.MinObjectCells = minCells;
         _settings.LensDistortionK1 = k1;
+        _settings.LockExposure = _lockExposureCheck.Checked;
         _settings.Enabled = _enabledCheck.Checked;
         _settings.ShowOnGmView = _showGmCheck.Checked;
         _settings.ShowFigurines = _showFiguresCheck.Checked;

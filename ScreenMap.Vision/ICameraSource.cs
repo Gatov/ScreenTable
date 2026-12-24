@@ -13,4 +13,8 @@ public interface ICameraSource : IDisposable
     /// across calls; copy it if you need to keep it past the next TryGrab call.
     /// </summary>
     bool TryGrab(out Mat frame);
+
+    /// <summary>Keeps the current exposure and white balance, or returns both to automatic. Does
+    /// nothing on a camera that cannot.</summary>
+    void SetExposureLock(bool locked) { }
 }

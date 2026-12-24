@@ -16,6 +16,7 @@ public sealed class DetectionService : IDisposable
     private readonly Size _playerViewSize;
     private readonly DetectionStore _store;
     private readonly FigurineDetector _detector = new();
+    private readonly FigurineTracker _tracker = new(); // used by the timer callback only
 
     // _gate guards the camera lifecycle fields below. It is held only for short,
     // non-blocking sections — never across RunCycle (which Invokes the UI thread),
@@ -30,6 +31,8 @@ public sealed class DetectionService : IDisposable
     private bool _previewActive;          // a preview window wants frames (UI-thread only).
     private volatile bool _calibrating;
     private DateTime _lastProcessUtc = DateTime.MinValue;
+    private DateTime _openedUtc;          // when the current camera was opened.
+    private bool _exposureLocked;         // what the current camera was last told.
     private volatile bool _disposed;
 
     // Latest grabbed frame, published for the preview window. Guarded by _frameLock.
@@ -49,6 +52,10 @@ public sealed class DetectionService : IDisposable
     // the (expensive) detection pipeline once per configured interval.
     private const int PreviewTickMs = 66;
 
+    // Without a preview, frames are grabbed this often. It is also the shortest detection interval,
+    // used while minis are appearing or moving; a settled table waits for the configured interval.
+    private const int DetectionTickMs = 500;
+
     // Board-display -> camera settle: calibration ignores frames grabbed within this window after
     // the chessboard is shown, so a stale pre-board frame isn't fitted. Must exceed the display
     // refresh + camera exposure/transport latency. Followed by an overall capture timeout.
@@ -57,6 +64,10 @@ public sealed class DetectionService : IDisposable
 
     public event Action DetectionsUpdated;
     public DetectionStore Store => _store;
+
+    /// <summary>How long a newly opened camera may adjust its exposure before it is locked
+    /// (see <see cref="CameraSettings.LockExposure"/>).</summary>
+    public TimeSpan ExposureWarmUp { get; set; } = TimeSpan.FromSeconds(3);
 
     /// <summary>Renders the current player-view reference image the detector diffs the
     /// warped camera frame against. Used for diagnostics / capturing test fixtures.</summary>
@@ -300,9 +311,7 @@ public sealed class DetectionService : IDisposable
 
         if (!open && !OpenCamera(wantIndex)) return;
 
-        int intervalMs = _previewActive || _calibrating
-            ? PreviewTickMs
-            : (int)Math.Max(500, (_settings?.IntervalSeconds ?? 2.0) * 1000);
+        int intervalMs = _previewActive || _calibrating ? PreviewTickMs : DetectionTickMs;
         if (_timer == null)
             _timer = new System.Threading.Timer(OnTick, null, 200, intervalMs);
         else
@@ -327,7 +336,13 @@ public sealed class DetectionService : IDisposable
             _store.SetStatus(DetectionStatus.NoDevice, $"no device {index}");
             return false;
         }
-        lock (_gate) { _camera = cam; _openIndex = index; }
+        lock (_gate)
+        {
+            _camera = cam;
+            _openIndex = index;
+            _openedUtc = DateTime.UtcNow;
+            _exposureLocked = false;
+        }
         return true;
     }
 
@@ -362,7 +377,7 @@ public sealed class DetectionService : IDisposable
                 if (_disposed) disposeDetector = true;
             }
             toDispose?.Dispose();
-            if (disposeDetector) _detector.Dispose();
+            if (disposeDetector) { _detector.Dispose(); _tracker.Dispose(); }
             DetectionsUpdated?.Invoke();
         }
     }
@@ -384,9 +399,17 @@ public sealed class DetectionService : IDisposable
 
         // Decouple the grab rate (fast, for a smooth preview) from the detection rate.
         var settings = _settings;
-        if (settings == null || !settings.Enabled || _calibrating) return;
         var now = DateTime.UtcNow;
-        if ((now - _lastProcessUtc).TotalSeconds < Math.Max(0.5, settings.IntervalSeconds)) return;
+        bool lockExposure = settings is { LockExposure: true } && now - _openedUtc >= ExposureWarmUp;
+        if (lockExposure != _exposureLocked)
+        {
+            camera.SetExposureLock(lockExposure);
+            _exposureLocked = lockExposure;
+        }
+        if (settings == null || !settings.Enabled || _calibrating) return;
+        // The small allowance keeps a tick that comes slightly early from being skipped.
+        double wait = _tracker.Settled ? Math.Max(0.5, settings.IntervalSeconds) : 0.5;
+        if ((now - _lastProcessUtc).TotalSeconds < wait - 0.1) return;
         _lastProcessUtc = now;
 
         using var playerView = _renderPlayerView(_playerViewSize);
@@ -405,14 +428,17 @@ public sealed class DetectionService : IDisposable
         switch (result)
         {
             case DetectStatus.Ok:
-                var translated = TranslateToUnscaled(dets, viewRect, _playerViewSize);
+                var minis = _tracker.Update(dets, _detector.LastCrops, _detector.PixelsPerCell);
+                var translated = TranslateToUnscaled(Array.ConvertAll(minis, m => m.Detection),
+                    viewRect, _playerViewSize);
                 Bitmap[] cropBmps = Array.Empty<Bitmap>();
                 if (_detector.ProduceCrops)
                 {
-                    PublishCrops(_detector.LastCrops);            // Mats for the preview window
-                    cropBmps = BuildCropBitmaps(_detector.LastCrops); // Bitmaps for the map overlay
+                    var crops = Array.ConvertAll(minis, m => m.Crop);
+                    PublishCrops(crops);                 // Mats for the preview window
+                    cropBmps = BuildCropBitmaps(crops);  // Bitmaps for the map overlay
                 }
-                // drawn/detected: kept after the score-ranked cap, over raw blobs past the diff threshold.
+                // drawn/detected: the tracked minis, over raw blobs past the diff threshold.
                 _store.Update(translated, cropBmps, DetectionStatus.Ok,
                     $"ok ({translated.Length}/{_detector.LastContourCount}){DiagString()}");
                 break;
@@ -518,7 +544,7 @@ public sealed class DetectionService : IDisposable
             foreach (var c in _latestCrops) c?.Dispose();
             if (crops == null || crops.Length == 0) { _latestCrops = Array.Empty<Mat>(); return; }
             var copy = new Mat[crops.Length];
-            for (int i = 0; i < crops.Length; i++) copy[i] = crops[i].Clone();
+            for (int i = 0; i < crops.Length; i++) copy[i] = crops[i]?.Clone() ?? new Mat();
             _latestCrops = copy;
         }
     }
@@ -582,7 +608,7 @@ public sealed class DetectionService : IDisposable
             }
         }
         cam?.Dispose();
-        if (disposeDetectorNow) _detector.Dispose();
+        if (disposeDetectorNow) { _detector.Dispose(); _tracker.Dispose(); }
         ClearLatestFrame();
         ClearLatestCrops();
     }

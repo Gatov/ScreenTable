@@ -58,6 +58,20 @@ public class CameraSettingsFormTests
     }
 
     [Test]
+    public void LockExposureCheckBox_ShowsAndChangesTheSetting()
+    {
+        var settings = new CameraSettings { LockExposure = true };
+        using var form = Open(settings);
+        var box = Descendants(form).OfType<CheckBox>().Single(c => c.Text.Contains("exposure"));
+        Assert.That(box.Checked, Is.True);
+
+        box.Checked = false;
+        form.ApplyToSettings();
+
+        Assert.That(settings.LockExposure, Is.False);
+    }
+
+    [Test]
     public void Label_ShowsTheTunedValueNotTheRoundedOne()
     {
         using var form = Open(Calibrated());

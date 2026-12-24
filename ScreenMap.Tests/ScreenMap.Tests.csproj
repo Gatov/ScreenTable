@@ -20,8 +20,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Remove="SampleFrames\**\*.png" />
-    <Content Include="SampleFrames\**\*.png">
+    <None Remove="SampleFrames\**\*.png;SampleFrames\**\*.jpg" />
+    <Content Include="SampleFrames\**\*.png;SampleFrames\**\*.jpg">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

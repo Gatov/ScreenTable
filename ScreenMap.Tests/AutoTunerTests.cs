@@ -231,9 +231,10 @@ public class AutoTunerTests
         using var cameraView = (Bitmap)view.Clone();
         using (var g = Graphics.FromImage(cameraView))
         {
+            // Here the two lens models give both a different size and a different sensitivity.
             using var pen = new Pen(Color.Black, 6);
-            g.FillEllipse(Brushes.White, 460, 250, 40, 40);
-            g.DrawEllipse(pen, 460, 250, 40, 40);
+            g.FillEllipse(Brushes.White, 300, 330, 40, 40);
+            g.DrawEllipse(pen, 300, 330, 40, 40);
         }
         using var straightBgra = BitmapConverter.ToMat(cameraView);
         using var straight = straightBgra.CvtColor(ColorConversionCodes.BGRA2BGR);

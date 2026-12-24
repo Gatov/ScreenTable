@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using OpenCvSharp;
 using OpenCvSharp.Aruco;
 using OpenCvSharp.Extensions;
@@ -23,13 +24,22 @@ public sealed class FigurineDetector : IDisposable
     // Reusable scratch buffers — avoid per-cycle allocations.
     private Mat _warped;
     private Mat _playerMat;
-    private Mat _diffBgr;
     private Mat _diff;
     private Mat _blur;
     private Mat _thresh;
     private Mat _morphed;
-    private Mat _colorDist; // per-pixel BGR diff-vector magnitude (CV_32FC1), reused each cycle.
     private Mat _undistorted; // lens-corrected copy of the camera frame, reused each cycle.
+
+    // Where the four markers were when all of them were last visible, and in what frame size.
+    private Dictionary<int, Point2f> _lastMarkers;
+    private OpenCvSharp.Size _lastMarkersFrame;
+
+    // Largest marker movement, as a fraction of the frame width, that still counts as a still camera.
+    private const double StillCameraFrac = 0.003;
+    // An object also takes in the pixels right around it that exceed this part of DiffThreshold.
+    private const double OutlineThresholdFrac = 0.6;
+    // Pixels kept clear around a fiducial, for its halo and small alignment errors.
+    private const int FiducialMarginPx = 12;
 
     /// <summary>Min blob size in pixels — used only on the no-grid fallback (see
     /// <see cref="PixelsPerCell"/>).</summary>
@@ -43,7 +53,8 @@ public sealed class FigurineDetector : IDisposable
     /// <summary>Returns the camera frame warped to match the reference map geometry.</summary>
     public Mat Warped => _warped;
 
-    /// <summary>Radius of the edge relaxation morph kernel. A value of N masks structural offsets up to N pixels in any direction.</summary>
+    /// <summary>How far, in pixels, the filmed map may be shifted from the reference and still match:
+    /// each filmed pixel is compared with the closest color the map has within this radius.</summary>
     public int EdgeRelaxationRadius { get; set; } = 4;
 
     /// <summary>Smallest object kept and drawn, measured in grid cells. Only used when
@@ -127,7 +138,7 @@ public sealed class FigurineDetector : IDisposable
             workingFrame = _undistorted;
         }
 
-        var src = DetectMarkerCenters(workingFrame);
+        var src = LocateMarkers(workingFrame);
         if (src == null) return DetectStatus.NoMarkers;
 
         int dstW = playerView.Width;
@@ -157,6 +168,9 @@ public sealed class FigurineDetector : IDisposable
         // are rendered at different resolutions (fiducials sit at the same fraction).
         var refCenters = MarkerRenderer.GetFiducialCenters(new SizeF(dstW, dstH));
 
+        var belowCamera = CameraPose.PointBelowCamera(refCenters, src, workingFrame.Width,
+            new Point2d(LensCenterXFrac * workingFrame.Width, LensCenterYFrac * workingFrame.Height));
+
         var srcPts = new[] { src[0], src[1], src[2], src[3] };
         var dstPts = new[] { refCenters[0], refCenters[1], refCenters[2], refCenters[3] };
         using var h = Cv2.GetPerspectiveTransform(srcPts, dstPts);
@@ -164,7 +178,6 @@ public sealed class FigurineDetector : IDisposable
         Cv2.WarpPerspective(workingFrame, _warped, h, new OpenCvSharp.Size(dstW, dstH));
 
         EnsureMat(ref _diff, dstH, dstW, MatType.CV_8UC1);
-        EnsureMat(ref _diffBgr, dstH, dstW, MatType.CV_8UC3);
 
         // Correct global color cast and brightness differences per channel
         Cv2.MeanStdDev(_warped, out var warpMean, out _);
@@ -174,53 +187,7 @@ public sealed class FigurineDetector : IDisposable
         double rDelta = playerMean.Val2 - warpMean.Val2;
         Cv2.Add(_warped, new Scalar(bDelta, gDelta, rDelta), _warped);
 
-        // Edge Relaxation: instead of a strict Absdiff, we create a tolerance band.
-        // We Dilate and Erode the reference image to find the max and min allowable brightness
-        // for each pixel. If the camera frame falls within that band, the diff is 0!
-        if (EdgeRelaxationRadius > 0)
-        {
-            int ksize = EdgeRelaxationRadius * 2 + 1;
-            using var relaxKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(ksize, ksize));
-            
-            using var refDilated = new Mat();
-            using var refEroded = new Mat();
-            Cv2.MorphologyEx(_playerMat, refDilated, MorphTypes.Dilate, relaxKernel);
-            Cv2.MorphologyEx(_playerMat, refEroded, MorphTypes.Erode, relaxKernel);
-
-            using var diffHigh = new Mat();
-            using var diffLow = new Mat();
-            // C - ref_dilated: positive if camera is BRIGHTER than the maximum allowed brightness
-            Cv2.Subtract(_warped, refDilated, diffHigh);
-            // ref_eroded - C: positive if camera is DARKER than the minimum allowed brightness
-            Cv2.Subtract(refEroded, _warped, diffLow);
-
-            Cv2.Add(diffHigh, diffLow, _diffBgr);
-        }
-        else
-        {
-            Cv2.Absdiff(_playerMat, _warped, _diffBgr);
-        }
-
-        // Collapse into a single-channel image taking the MAXIMUM difference across B, G, R.
-        Mat[] channels = Cv2.Split(_diffBgr);
-        Cv2.Max(channels[0], channels[1], _diff);
-        Cv2.Max(_diff, channels[2], _diff);
-        foreach (var c in channels) c.Dispose();
-
-        // Per-pixel color distance = sqrt(b²+g²+r²) of the BGR diff, reused by the blob scorer.
-        EnsureMat(ref _colorDist, dstH, dstW, MatType.CV_32FC1);
-        using (var diffF = new Mat())
-        {
-            _diffBgr.ConvertTo(diffF, MatType.CV_32FC3);
-            Mat[] dch = Cv2.Split(diffF);
-            try
-            {
-                _colorDist.SetTo(Scalar.All(0));
-                foreach (var c in dch) { using var c2 = c.Mul(c); Cv2.Add(_colorDist, c2, _colorDist); }
-                Cv2.Sqrt(_colorDist, _colorDist);
-            }
-            finally { foreach (var c in dch) c.Dispose(); }
-        }
+        DiffFromNearbyMapColors(_warped, _playerMat, EdgeRelaxationRadius, _diff);
 
         // Low-pass before diff: smooths out the high-frequency appearance differences
         // between a digital map and a photo of it (bloom, screen texture, sub-pixel
@@ -242,12 +209,10 @@ public sealed class FigurineDetector : IDisposable
 
         // Mask out the fiducial regions (centered on the reference markers, wherever they
         // are) — those always differ between the rendered view and the warped camera frame.
-        // The half-extent only needs to cover the fiducial (black square + quiet + ring is
-        // ~118 px in the 960x540 reference) plus a registration/glare margin. The old 160
-        // blanked a 320 px square per corner (~275x225 px of playable area), swallowing
-        // figurines placed near the corners; 100 keeps the marker covered while reclaiming
-        // that corner play area. Raise it if marker-halo false positives reappear at corners.
-        MaskAround(_thresh, refCenters.Values, 100);
+        // Minis standing next to a fiducial must stay visible, so blank little more than the
+        // fiducial itself. Raise the margin if marker-halo false positives appear at corners.
+        int fiducialHalf = MarkerRenderer.GetFiducialHalfExtent(new SizeF(dstW, dstH)) + FiducialMarginPx;
+        MaskAround(_thresh, refCenters.Values, fiducialHalf);
 
         // Apply a Closing operation to bridge gaps and connect fragmented reflections of a single figurine
         using var closeKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(15, 15));
@@ -261,13 +226,15 @@ public sealed class FigurineDetector : IDisposable
         Cv2.FindContours(_morphed, out var contours, out _,
             RetrievalModes.External, ContourApproximationModes.ApproxSimple);
         LastContourCount = contours.Length;
+        contours = CompleteOutlines(contours, refCenters.Values, fiducialHalf, openKernel, closeKernel);
 
         double totalConf = 0;
 
         // Candidate carries everything we need to keep the per-detection arrays 1:1 after
         // the score-ranked cap reorders them.
-        var candidates = new List<(FigurineDetection det, double rawRadius, double fill)>(contours.Length);
-        foreach (var contour in contours)
+        // The outlines (hull points) are kept to find where each mini stands once fragments are merged.
+        var candidates = new List<(FigurineDetection det, double rawRadius, double fill, OpenCvSharp.Point[] outline)>(contours.Length);
+        foreach (var contour in SplitNeighbors(contours))
         {
             // Apply Convex Hull to convert half-moon/crescent shadows into solid shapes
             var hull = Cv2.ConvexHull(contour);
@@ -284,13 +251,16 @@ public sealed class FigurineDetector : IDisposable
             if (rawRadius > 5)
             {
                 string dropReason = "Kept";
-                if (MinFillRatio > 0 && fill < MinFillRatio) dropReason = "LowFill";
+                if (score < 0) dropReason = "Glare";
+                else if (MinFillRatio > 0 && fill < MinFillRatio) dropReason = "LowFill";
                 else if (PixelsPerCell > 0 && (cells < MinObjectCells || cells > MaxObjectCells)) dropReason = $"SizeCells (min={MinObjectCells:F2})";
                 else if (PixelsPerCell <= 0 && Cv2.ContourArea(hull) < MinBlobAreaPx) dropReason = "AreaPx";
                 
                 Console.Error.WriteLine($"    [Diag] Blob at {center.X:F0},{center.Y:F0} | radius={rawRadius:F1} (cells={cells:F2}) | fill={fill:F2} | score={score:F0} | action={dropReason}");
             }
 
+            // The scorer pushes glare below zero. It must go, however few blobs there are.
+            if (score < 0) continue;
             // Reject diffuse / smeared blobs that don't fill their enclosing circle — a solid
             // token does, glare and registration artifacts do not.
             if (MinFillRatio > 0 && fill < MinFillRatio) continue;
@@ -306,7 +276,7 @@ public sealed class FigurineDetector : IDisposable
                 if (Cv2.ContourArea(hull) < MinBlobAreaPx) continue;
             }
             // Score: Distance between the average color of the reference and the average color of the camera frame
-            candidates.Add((new FigurineDetection(new PointF(center.X, center.Y), radius, score), rawRadius, fill));
+            candidates.Add((new FigurineDetection(new PointF(center.X, center.Y), radius, score), rawRadius, fill, hull));
         }
 
         LastTotalConfidence = totalConf;
@@ -356,7 +326,8 @@ public sealed class FigurineDetector : IDisposable
 
                         // The merged detection inherits the highest confidence score among its fragments.
                         var mergedDet = new FigurineDetection(newCenter, newRadius, Math.Max(d1.Score, d2.Score));
-                        candidates[i] = (mergedDet, Math.Max(candidates[i].rawRadius, candidates[j].rawRadius), Math.Min(candidates[i].fill, candidates[j].fill));
+                        candidates[i] = (mergedDet, Math.Max(candidates[i].rawRadius, candidates[j].rawRadius), Math.Min(candidates[i].fill, candidates[j].fill),
+                            candidates[i].outline.Concat(candidates[j].outline).ToArray());
                         candidates.RemoveAt(j);
                         mergedAny = true;
                         break;
@@ -381,12 +352,20 @@ public sealed class FigurineDetector : IDisposable
             rawRadii.Add(candidates[i].rawRadius);
             fillRatios.Add(candidates[i].fill);
         }
-        detections = list.ToArray();
+        var seenAt = list.ToArray(); // what the camera sees, which is what the crops must show
+        detections = new FigurineDetection[keep];
+        for (int i = 0; i < keep; i++)
+        {
+            var d = list[i];
+            var stands = CameraPose.BasePosition(candidates[i].outline,
+                new Point2f(d.Center.X, d.Center.Y), belowCamera);
+            detections[i] = new FigurineDetection(new PointF(stands.X, stands.Y), d.Radius, d.Score);
+        }
         LastRawRadii = rawRadii.ToArray();
         LastFillRatios = fillRatios.ToArray();
 
         if (ProduceCrops && detections.Length > 0)
-            LastCrops = CropDetections(detections);
+            LastCrops = CropDetections(seenAt);
 
         return DetectStatus.Ok;
     }
@@ -459,24 +438,158 @@ public sealed class FigurineDetector : IDisposable
         LastCrops = Array.Empty<Mat>();
     }
 
-    /// <summary>Detects the four corner fiducials and returns id -> centroid, or null if
-    /// not all of 0..3 are present.</summary>
+    /// <summary>How much of a mini clears the threshold depends on the map under it, so its position
+    /// would jump from map to map. This adds the weaker differences right around each blob that is
+    /// already big enough to be a mini; weak differences elsewhere (glare, map texture) stay out.</summary>
+    private OpenCvSharp.Point[][] CompleteOutlines(OpenCvSharp.Point[][] contours,
+        IEnumerable<Point2f> fiducials, int fiducialHalf, Mat openKernel, Mat closeKernel)
+    {
+        var minis = Array.FindAll(contours, c =>
+        {
+            var hull = Cv2.ConvexHull(c);
+            Cv2.MinEnclosingCircle(hull, out _, out float radius);
+            return IsBigEnough(hull, radius) && MeanColorDistanceV2(_playerMat, _warped, hull) >= 0;
+        });
+        if (minis.Length == 0) return minis;
+
+        using var found = new Mat(_blur.Rows, _blur.Cols, MatType.CV_8UC1, Scalar.Black);
+        Cv2.FillPoly(found, minis, Scalar.White);
+        int reach = PixelsPerCell > 0 ? Math.Max(5, (int)(PixelsPerCell * 0.35f)) : 15;
+        using var reachKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse,
+            new OpenCvSharp.Size(2 * reach + 1, 2 * reach + 1));
+        using var nearby = new Mat();
+        Cv2.Dilate(found, nearby, reachKernel);
+
+        using var faint = new Mat();
+        Cv2.Threshold(_blur, faint, DiffThreshold * OutlineThresholdFrac, 255, ThresholdTypes.Binary);
+        MaskOutsideQuad(faint, fiducials);
+        MaskAround(faint, fiducials, fiducialHalf);
+        Cv2.BitwiseAnd(faint, nearby, faint);
+        Cv2.BitwiseOr(found, faint, found);
+        Cv2.MorphologyEx(found, found, MorphTypes.Close, closeKernel);
+        Cv2.MorphologyEx(found, found, MorphTypes.Open, openKernel);
+        Cv2.FindContours(found, out var completed, out _,
+            RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+        return completed;
+    }
+
+    private bool IsBigEnough(OpenCvSharp.Point[] hull, float radius) => PixelsPerCell > 0
+        ? 2.0 * radius / PixelsPerCell >= MinObjectCells
+        : Cv2.ContourArea(hull) >= MinBlobAreaPx;
+
+    /// <summary>Cuts a blob made of several touching minis into one contour per mini. Needs the grid
+    /// scale: a cut is made only between two bodies that are each mini-sized and joined by a clearly
+    /// narrower neck, so a single large mini stays whole.</summary>
+    private List<OpenCvSharp.Point[]> SplitNeighbors(OpenCvSharp.Point[][] contours)
+    {
+        var result = new List<OpenCvSharp.Point[]>(contours.Length);
+        foreach (var contour in contours)
+        {
+            var box = Cv2.BoundingRect(contour);
+            if (PixelsPerCell <= 0 || Math.Max(box.Width, box.Height) < 1.3 * PixelsPerCell)
+            {
+                result.Add(contour);
+                continue;
+            }
+
+            // One pixel of background on every side, so distances at the box edge are right.
+            var origin = new OpenCvSharp.Point(box.X - 1, box.Y - 1);
+            using var blob = new Mat(box.Height + 2, box.Width + 2, MatType.CV_8UC1, Scalar.Black);
+            Cv2.FillPoly(blob, new[] { Array.ConvertAll(contour, p => p - origin) }, Scalar.White);
+            using var depth = new Mat(); // distance of each pixel to the outline
+            Cv2.DistanceTransform(blob, depth, DistanceTypes.L2, DistanceTransformMasks.Precise);
+
+            var bodies = FindBodies(depth);
+            if (bodies.Count < 2) { result.Add(contour); continue; }
+
+            for (int b = 0; b < bodies.Count; b++)
+            {
+                using var part = new Mat(blob.Rows, blob.Cols, MatType.CV_8UC1, Scalar.Black);
+                for (int y = 0; y < blob.Rows; y++)
+                    for (int x = 0; x < blob.Cols; x++)
+                        if (blob.At<byte>(y, x) != 0 && NearestBody(bodies, x, y) == b)
+                            part.Set(y, x, (byte)255);
+                Cv2.FindContours(part, out var pieces, out _, RetrievalModes.External,
+                    ContourApproximationModes.ApproxSimple);
+                OpenCvSharp.Point[] largest = null;
+                foreach (var piece in pieces)
+                    if (largest == null || Cv2.ContourArea(piece) > Cv2.ContourArea(largest)) largest = piece;
+                if (largest != null) result.Add(Array.ConvertAll(largest, p => p + origin));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Centers and inner radii of the mini-sized bodies in a blob's distance map.</summary>
+    private List<(OpenCvSharp.Point center, float radius)> FindBodies(Mat depth)
+    {
+        var bodies = new List<(OpenCvSharp.Point center, float radius)>();
+        using var left = depth.Clone();
+        double smallest = 0;
+        for (int i = 0; i < 32; i++) // far more than can fit into the largest accepted blob
+        {
+            Cv2.MinMaxLoc(left, out _, out double radius, out _, out var center);
+            if (i == 0) smallest = Math.Max(0.3 * PixelsPerCell, 0.6 * radius);
+            if (radius < smallest) break;
+            if (bodies.TrueForAll(b => HasNeckBetween(depth, b.center, b.radius, center, (float)radius)))
+                bodies.Add((center, (float)radius));
+            Cv2.Circle(left, center.X, center.Y, (int)(0.5 * PixelsPerCell), Scalar.Black, -1);
+        }
+        return bodies;
+    }
+
+    private static bool HasNeckBetween(Mat depth, OpenCvSharp.Point a, float radiusA, OpenCvSharp.Point b, float radiusB)
+    {
+        int steps = Math.Max(1, (int)a.DistanceTo(b));
+        float neck = float.MaxValue;
+        for (int i = 0; i <= steps; i++)
+            neck = Math.Min(neck, depth.At<float>(a.Y + (b.Y - a.Y) * i / steps, a.X + (b.X - a.X) * i / steps));
+        return neck < 0.75f * Math.Min(radiusA, radiusB);
+    }
+
+    private static int NearestBody(List<(OpenCvSharp.Point center, float radius)> bodies, int x, int y)
+    {
+        int best = 0;
+        double bestDistance = double.MaxValue;
+        for (int i = 0; i < bodies.Count; i++)
+        {
+            double dx = x - bodies[i].center.X, dy = y - bodies[i].center.Y;
+            double distance = dx * dx + dy * dy - bodies[i].radius * bodies[i].radius;
+            if (distance < bestDistance) { bestDistance = distance; best = i; }
+        }
+        return best;
+    }
+
+    /// <summary>Finds the four markers. When a hand or a mini covers one or two of them, returns the
+    /// last complete set instead, as long as the markers still visible have not moved.</summary>
+    private Dictionary<int, Point2f> LocateMarkers(Mat img)
+    {
+        var seen = DetectMarkerCenters(img);
+        if (seen.Count == ArucoMarkers.MarkerCount)
+        {
+            _lastMarkers = seen;
+            _lastMarkersFrame = img.Size();
+            return seen;
+        }
+        if (_lastMarkers == null || _lastMarkersFrame != img.Size() || seen.Count < 2) return null;
+        foreach (var (id, center) in seen)
+            if (center.DistanceTo(_lastMarkers[id]) > StillCameraFrac * img.Width) return null;
+        return _lastMarkers;
+    }
+
+    /// <summary>Detects the corner fiducials and returns id -> centroid for those visible.</summary>
     private Dictionary<int, Point2f> DetectMarkerCenters(Mat img)
     {
         CvAruco.DetectMarkers(img, _arucoDict, out var corners, out var ids, _params, out _);
-        if (ids == null || ids.Length < 4) return null;
         var centers = new Dictionary<int, Point2f>();
-        for (int i = 0; i < ids.Length; i++)
+        for (int i = 0; i < (ids?.Length ?? 0); i++)
         {
             var c = corners[i];
-            if (c == null || c.Length < 4) continue;
+            if (c == null || c.Length < 4 || Array.IndexOf(ArucoMarkers.CornerIds, ids[i]) < 0) continue;
             float cx = 0, cy = 0;
             for (int k = 0; k < 4; k++) { cx += c[k].X; cy += c[k].Y; }
             centers[ids[i]] = new Point2f(cx / 4f, cy / 4f);
         }
-        if (!centers.ContainsKey(0) || !centers.ContainsKey(1) ||
-            !centers.ContainsKey(2) || !centers.ContainsKey(3))
-            return null;
         return centers;
     }
 
@@ -522,7 +635,7 @@ public sealed class FigurineDetector : IDisposable
         try
         {
             var src = DetectMarkerCenters(working);
-            if (src == null) return null;
+            if (src.Count < ArucoMarkers.MarkerCount) return null;
 
             int dstW = referenceView.Width, dstH = referenceView.Height;
             var refCenters = MarkerRenderer.GetFiducialCenters(new SizeF(dstW, dstH));
@@ -540,6 +653,31 @@ public sealed class FigurineDetector : IDisposable
             return BitmapConverter.ToBitmap(blend);
         }
         finally { undistortScratch?.Dispose(); }
+    }
+
+    /// <summary>For each filmed pixel, the difference (largest of B, G, R) to the most similar map
+    /// color within <paramref name="radius"/>. It must be a color the map really has there: allowing
+    /// the range between the darkest and brightest one instead accepts nearly any color over
+    /// lettering, which hides the parts of a mini that stand on it.</summary>
+    private static void DiffFromNearbyMapColors(Mat filmed, Mat map, int radius, Mat diff)
+    {
+        using var padded = new Mat();
+        Cv2.CopyMakeBorder(map, padded, radius, radius, radius, radius, BorderTypes.Replicate);
+        using var channelDiff = new Mat();
+        using var shiftDiff = new Mat();
+        diff.SetTo(Scalar.White);
+        for (int dy = -radius; dy <= radius; dy++)
+            for (int dx = -radius; dx <= radius; dx++)
+            {
+                if (dx * dx + dy * dy > radius * radius + 1) continue;
+                using var shifted = new Mat(padded, new Rect(radius + dx, radius + dy, map.Cols, map.Rows));
+                Cv2.Absdiff(filmed, shifted, channelDiff);
+                Mat[] channels = Cv2.Split(channelDiff);
+                Cv2.Max(channels[0], channels[1], shiftDiff);
+                Cv2.Max(shiftDiff, channels[2], shiftDiff);
+                foreach (var c in channels) c.Dispose();
+                Cv2.Min(diff, shiftDiff, diff);
+            }
     }
 
     private static void EnsureMat(ref Mat mat, int rows, int cols, MatType type)
@@ -571,26 +709,6 @@ public sealed class FigurineDetector : IDisposable
         if (keep.Bottom < mask.Rows) Cv2.Rectangle(mask, new Rect(0, keep.Bottom, mask.Cols, mask.Rows - keep.Bottom), Scalar.Black, -1);
         if (keep.Left > 0) Cv2.Rectangle(mask, new Rect(0, 0, keep.Left, mask.Rows), Scalar.Black, -1);
         if (keep.Right < mask.Cols) Cv2.Rectangle(mask, new Rect(keep.Right, 0, mask.Cols - keep.Right, mask.Rows), Scalar.Black, -1);
-    }
-
-    /// <summary>Mean over the contour's filled interior of the precomputed per-pixel color-distance
-    /// magnitude (<paramref name="colorDist"/> is the CV_32FC1 sqrt(b²+g²+r²) of the BGR diff, built
-    /// once per cycle in Detect). Higher means the blob differs more strongly — brightness AND hue —
-    /// from the map.</summary>
-    private static float MeanColorDistance(Mat colorDist, OpenCvSharp.Point[] contour)
-    {
-        var rect = Cv2.BoundingRect(contour).Intersect(new Rect(0, 0, colorDist.Cols, colorDist.Rows));
-        if (rect.Width <= 0 || rect.Height <= 0) return 0f;
-
-        // Mask = the contour's filled interior, in ROI-local coordinates.
-        using var mask = new Mat(rect.Height, rect.Width, MatType.CV_8UC1, Scalar.Black);
-        var local = new OpenCvSharp.Point[contour.Length];
-        for (int i = 0; i < contour.Length; i++)
-            local[i] = new OpenCvSharp.Point(contour[i].X - rect.X, contour[i].Y - rect.Y);
-        Cv2.FillPoly(mask, new[] { local }, Scalar.White);
-
-        using var roi = new Mat(colorDist, rect);
-        return (float)Cv2.Mean(roi, mask).Val0;
     }
 
     private static void MaskAround(Mat mask, System.Collections.Generic.IEnumerable<Point2f> centers, int half)
@@ -684,12 +802,10 @@ public sealed class FigurineDetector : IDisposable
         _arucoDict?.Dispose();
         _warped?.Dispose();
         _playerMat?.Dispose();
-        _diffBgr?.Dispose();
         _diff?.Dispose();
         _blur?.Dispose();
         _thresh?.Dispose();
         _morphed?.Dispose();
-        _colorDist?.Dispose();
         _undistorted?.Dispose();
     }
 }

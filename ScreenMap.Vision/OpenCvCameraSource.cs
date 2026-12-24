@@ -42,6 +42,24 @@ public sealed class OpenCvCameraSource : ICameraSource
         return true;
     }
 
+    public void SetExposureLock(bool locked)
+    {
+        try
+        {
+            // Turning automatic exposure off keeps the current exposure. Turning automatic white
+            // balance off would jump to the driver's default, so write the current value back instead,
+            // which also makes it manual.
+            _capture.Set(VideoCaptureProperties.AutoExposure, locked ? 0 : 1);
+            double balance = _capture.Get(VideoCaptureProperties.WhiteBalanceBlueU);
+            if (!locked) _capture.Set(VideoCaptureProperties.AutoWB, 1);
+            else if (balance > 0) _capture.Set(VideoCaptureProperties.WhiteBalanceBlueU, balance);
+        }
+        catch
+        {
+            // Advisory, like the resolution request: not every camera allows it.
+        }
+    }
+
     public void Dispose()
     {
         _buffer.Dispose();

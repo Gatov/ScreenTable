@@ -1,0 +1,243 @@
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using NUnit.Framework;
+using OpenCvSharp;
+using OpenCvSharp.Extensions;
+using ScreenMap.Vision;
+using Size = System.Drawing.Size;
+
+namespace ScreenMap.Tests;
+
+/// <summary>
+/// Detector behavior on real miniatures and on the cases that used to break it: glare, minis beside
+/// a corner fiducial, a covered fiducial and minis standing next to each other.
+/// </summary>
+[TestFixture]
+public class MiniatureDetectionTests
+{
+    private static readonly Size View = new(960, 540);
+    private const float CameraScale = 1280f / 960f;
+
+    private static Bitmap RenderView() => TestSceneRenderer.RenderScene(View);
+
+    /// <summary>The same scene as <see cref="RenderView"/>, filmed at a higher resolution.</summary>
+    private static Mat FilmScene()
+    {
+        using var bmp = TestSceneRenderer.RenderScene(new Size(1280, 720));
+        using var bgra = BitmapConverter.ToMat(bmp);
+        return bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+    }
+
+    /// <summary>Puts a light disc on the filmed screen. Position and radius are in view pixels.</summary>
+    private static void PlaceDisc(Mat camera, float x, float y, float radius) =>
+        Cv2.Circle(camera, new OpenCvSharp.Point(x * CameraScale, y * CameraScale),
+            (int)(radius * CameraScale), new Scalar(40, 200, 230), -1);
+
+    private static void CoverMarker(Mat camera, int x, int y) =>
+        Cv2.Rectangle(camera, new Rect(x - 90, y - 90, 180, 180).Intersect(new Rect(0, 0, camera.Width, camera.Height)),
+            new Scalar(120, 150, 190), -1);
+
+    private static (Mat frame, Bitmap view) Load(string folder, string frame, string view)
+    {
+        var dir = Path.Combine(TestContext.CurrentContext.TestDirectory, "SampleFrames", folder);
+        return (Cv2.ImRead(Path.Combine(dir, frame)), (Bitmap)Image.FromFile(Path.Combine(dir, view)));
+    }
+
+    // One red mini, standing in the same place on five different maps. Measured by eye on the
+    // aligned frames: it spans about 394-452 x 84-168 view pixels. The camera films it from below
+    // the screen's lower edge, so its base is at the bottom end: a 58 px disc centered on y = 139.
+    [Test, Combinatorial]
+    public void RealMini_IsFoundWholeOnAnyMap([Range(1, 5)] int map, [Values(60, 70)] int threshold)
+    {
+        var (frame, view) = Load("Minis", $"frame-{map}.jpg", $"view-{map}.png");
+        using (frame)
+        using (view)
+        using (var detector = new FigurineDetector { DiffThreshold = threshold, PixelsPerCell = 71, MinObjectCells = 0.6 })
+        {
+            detector.Detect(frame, view, out var dets);
+
+            Assert.That(dets.Length, Is.EqualTo(1),
+                string.Join(" ", dets.Select(d => $"({d.Center.X:F0},{d.Center.Y:F0} r{d.Radius:F0} s{d.Score:F0})")));
+            Assert.That(dets[0].Center.X, Is.EqualTo(423).Within(14));
+            Assert.That(dets[0].Center.Y, Is.EqualTo(139).Within(8));
+        }
+    }
+
+    [Test]
+    public void Glare_OnAnEmptyTable_IsNotReported()
+    {
+        var (frame, view) = Load("ScreenMapCaptures", "frame-20260531-171645.png", "view-20260531-171645.png");
+        using (frame)
+        using (view)
+        using (var detector = new FigurineDetector { DiffThreshold = 40 })
+        {
+            detector.Detect(frame, view, out var dets);
+
+            Assert.That(dets.Select(d => d.Score), Has.None.Negative);
+        }
+    }
+
+    [Test]
+    public void MiniBesideACornerFiducial_IsFoundWhole()
+    {
+        using var view = RenderView();
+        using var camera = FilmScene();
+        PlaceDisc(camera, 210, 100, 18); // the fiducial's black ring ends at x = 175
+
+        using var detector = new FigurineDetector { MinBlobAreaPx = 200 };
+        detector.Detect(camera, view, out var dets);
+
+        Assert.That(dets.Length, Is.EqualTo(1));
+        Assert.That(dets[0].Center.X, Is.EqualTo(210).Within(4));
+    }
+
+    [Test]
+    public void CoveredFiducial_KeepsDetectingWithTheLastAlignment()
+    {
+        using var view = RenderView();
+        using var clear = FilmScene();
+        using var covered = FilmScene();
+        CoverMarker(covered, 154, 86);
+        PlaceDisc(covered, 480, 300, 22);
+
+        using var detector = new FigurineDetector { MinBlobAreaPx = 200 };
+        detector.Detect(clear, view, out _);
+        var status = detector.Detect(covered, view, out var dets);
+
+        Assert.That(status, Is.EqualTo(DetectStatus.Ok));
+        Assert.That(dets.Any(d => System.Math.Abs(d.Center.X - 480) < 4 && System.Math.Abs(d.Center.Y - 300) < 4), Is.True);
+    }
+
+    [Test]
+    public void CoveredFiducial_AfterTheCameraMoved_IsNotAligned()
+    {
+        using var view = RenderView();
+        using var clear = FilmScene();
+        using var covered = FilmScene();
+        CoverMarker(covered, 154, 86);
+        using var moved = new Mat();
+        using var shift = Mat.FromArray(new double[,] { { 1, 0, 25 }, { 0, 1, 10 } });
+        Cv2.WarpAffine(covered, moved, shift, covered.Size());
+
+        using var detector = new FigurineDetector();
+        detector.Detect(clear, view, out _);
+
+        Assert.That(detector.Detect(moved, view, out _), Is.EqualTo(DetectStatus.NoMarkers));
+    }
+
+    [Test]
+    public void CoveredFiducial_WithNoEarlierAlignment_IsNotAligned()
+    {
+        using var view = RenderView();
+        using var covered = FilmScene();
+        CoverMarker(covered, 154, 86);
+
+        using var detector = new FigurineDetector();
+
+        Assert.That(detector.Detect(covered, view, out _), Is.EqualTo(DetectStatus.NoMarkers));
+    }
+
+    // A 25 mm base in a 25.4 mm cell leaves almost no gap to its neighbor.
+    [TestCase(1, 0)]
+    [TestCase(0, 1)]
+    [TestCase(1, 1)]
+    public void MinisInNeighboringCells_AreSeparate(int dx, int dy)
+    {
+        const float cell = 48;
+        using var view = RenderView();
+        using var camera = FilmScene();
+        PlaceDisc(camera, 400, 250, 23.5f);
+        PlaceDisc(camera, 400 + dx * cell, 250 + dy * cell, 23.5f);
+
+        using var detector = new FigurineDetector { PixelsPerCell = cell };
+        detector.Detect(camera, view, out var dets);
+
+        Assert.That(dets.Length, Is.EqualTo(2));
+        var byPosition = dets.OrderBy(d => d.Center.X + d.Center.Y).ToArray();
+        Assert.That(byPosition[0].Center.X, Is.EqualTo(400).Within(6));
+        Assert.That(byPosition[0].Center.Y, Is.EqualTo(250).Within(6));
+        Assert.That(byPosition[1].Center.X, Is.EqualTo(400 + dx * cell).Within(6));
+        Assert.That(byPosition[1].Center.Y, Is.EqualTo(250 + dy * cell).Within(6));
+    }
+
+    [Test]
+    public void ThreeMinisInARow_AreSeparate()
+    {
+        const float cell = 48;
+        using var view = RenderView();
+        using var camera = FilmScene();
+        for (int i = 0; i < 3; i++) PlaceDisc(camera, 400 + i * cell, 250, 23.5f);
+
+        using var detector = new FigurineDetector { PixelsPerCell = cell };
+        detector.Detect(camera, view, out var dets);
+
+        Assert.That(dets.Length, Is.EqualTo(3));
+    }
+
+    /// <summary>Films the scene with a camera standing off to one side, looking at the middle of the
+    /// screen, and puts a mini on it: a base with a body as tall as the base is wide.</summary>
+    private static Mat FilmFromTheSide(float baseX, float baseY, float radius)
+    {
+        const double f = 1300, w = 1920, h = 1080;
+        double[] eye = { 480, 900, 900 }, target = { 480, 270, 0 };
+        double[] Norm(double[] v) { var n = System.Math.Sqrt(v.Sum(c => c * c)); return v.Select(c => c / n).ToArray(); }
+        double[] Cross(double[] a, double[] b) =>
+            new[] { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+        var ahead = Norm(target.Zip(eye, (t, e) => t - e).ToArray());
+        double[] right = { 1, 0, 0 };
+        var down = Cross(right, ahead);
+        Point2f Film(double x, double y, double height)
+        {
+            double[] d = { x - eye[0], y - eye[1], height - eye[2] };
+            double Dot(double[] a) => a.Zip(d, (p, q) => p * q).Sum();
+            return new Point2f((float)(w / 2 + f * Dot(right) / Dot(ahead)), (float)(h / 2 + f * Dot(down) / Dot(ahead)));
+        }
+
+        using var bmp = TestSceneRenderer.RenderScene(new Size(1920, 1080));
+        using var bgra = BitmapConverter.ToMat(bmp);
+        using var scene = bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+        var corners = new[] { new Point2f(0, 0), new Point2f(1920, 0), new Point2f(1920, 1080), new Point2f(0, 1080) };
+        var filmed = corners.Select(c => Film(c.X / 2, c.Y / 2, 0)).ToArray();
+        using var warp = Cv2.GetPerspectiveTransform(corners, filmed);
+        var camera = new Mat();
+        Cv2.WarpPerspective(scene, camera, warp, new OpenCvSharp.Size(w, h));
+
+        var outline = Enumerable.Range(0, 72).SelectMany(i => new[] { 0.0, 2 * radius }.Select(height =>
+            Film(baseX + radius * System.Math.Cos(i * System.Math.PI / 36),
+                baseY + radius * System.Math.Sin(i * System.Math.PI / 36), height))).ToArray();
+        Cv2.FillConvexPoly(camera, Cv2.ConvexHull(outline).Select(p => p.ToPoint()), new Scalar(40, 200, 230));
+        return camera;
+    }
+
+    [TestCase(480, 200)]
+    [TestCase(300, 270)]
+    [TestCase(700, 230)]
+    public void MiniFilmedFromTheSide_IsReportedWhereItsBaseStands(float x, float y)
+    {
+        using var view = RenderView();
+        using var camera = FilmFromTheSide(x, y, 20);
+
+        using var detector = new FigurineDetector { PixelsPerCell = 44 };
+        detector.Detect(camera, view, out var dets);
+
+        Assert.That(dets.Length, Is.EqualTo(1));
+        Assert.That(dets[0].Center.X, Is.EqualTo(x).Within(6));
+        Assert.That(dets[0].Center.Y, Is.EqualTo(y).Within(6));
+    }
+
+    [Test]
+    public void LargeMini_StaysOneDetection()
+    {
+        const float cell = 48;
+        using var view = RenderView();
+        using var camera = FilmScene();
+        PlaceDisc(camera, 440, 260, 47); // a two-cell base
+
+        using var detector = new FigurineDetector { PixelsPerCell = cell };
+        detector.Detect(camera, view, out var dets);
+
+        Assert.That(dets.Length, Is.EqualTo(1));
+        Assert.That(dets[0].Radius, Is.EqualTo(47).Within(6));
+    }
+}

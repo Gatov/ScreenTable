@@ -97,6 +97,20 @@ public static class MarkerRenderer
         g.CompositingMode = prevComp;
     }
 
+    /// <summary>Half the side of a whole fiducial (marker, quiet zone and black ring), in pixels,
+    /// on a rendered scene of the given size.</summary>
+    public static int GetFiducialHalfExtent(SizeF clientSize)
+    {
+        int size = Math.Clamp(
+            (int)Math.Round((double)FiducialSizePx * Math.Min((int)clientSize.Width, (int)clientSize.Height) / BaselineShortSidePx),
+            FiducialSizePx, MaxFiducialSizePx);
+        size = (int)Math.Round((double)size / ModulesPerSide) * ModulesPerSide;
+        double scale = (double)size / FiducialSizePx;
+        int quiet = (int)Math.Round(FiducialQuietPx * scale);
+        int ring = (int)Math.Round(FiducialRingPx * scale);
+        return (size + 2 * quiet + 2 * ring) / 2;
+    }
+
     /// <summary>
     /// Calculates the exact pixel coordinates of the four corner fiducials on a rendered
     /// scene of the given size. This perfectly matches the layout drawn by DrawCornerFiducials.
@@ -106,17 +120,7 @@ public static class MarkerRenderer
     {
         int w = (int)clientSize.Width;
         int h = (int)clientSize.Height;
-
-        int size = Math.Clamp(
-            (int)Math.Round((double)FiducialSizePx * Math.Min(w, h) / BaselineShortSidePx),
-            FiducialSizePx, MaxFiducialSizePx);
-        size = (int)Math.Round((double)size / ModulesPerSide) * ModulesPerSide;
-        double scale = (double)size / FiducialSizePx;
-        int quiet = (int)Math.Round(FiducialQuietPx * scale);
-        int ring = (int)Math.Round(FiducialRingPx * scale);
-
-        int black = size + 2 * quiet + 2 * ring;
-        int half = black / 2;
+        int half = GetFiducialHalfExtent(clientSize);
 
         int fx = Math.Clamp((int)Math.Round(FiducialInsetFrac * w), half, w - half);
         int fy = Math.Clamp((int)Math.Round(FiducialInsetFrac * h), half, h - half);

@@ -4,6 +4,7 @@ namespace ScreenMap.Vision;
 
 public readonly struct FigurineDetection
 {
+    /// <summary>Where the mini stands: the middle of its base, not of its picture.</summary>
     public PointF Center { get; }
     public float Radius { get; }
     /// <summary>Detection confidence: mean color distance (BGR difference-vector magnitude)

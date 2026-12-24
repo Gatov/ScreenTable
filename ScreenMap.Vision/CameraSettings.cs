@@ -19,6 +19,9 @@ public class CameraSettings
     /// map grid scale is known; auto-adjust sets this to the placed token's size.</summary>
     public double MinObjectCells { get; set; } = 1.0;
     public int DiffThreshold { get; set; } = 70;
+    /// <summary>When true the camera keeps the exposure and white balance it settles on after it
+    /// opens, so a brighter or darker map does not change how the minis look.</summary>
+    public bool LockExposure { get; set; } = false;
     /// <summary>Fisheye/barrel lens distortion coefficient (OpenCV k1). 0 = no correction. Set by
     /// lens calibration or the manual slider; applied to every detection frame before warping.</summary>
     public double LensDistortionK1 { get; set; } = 0.0;

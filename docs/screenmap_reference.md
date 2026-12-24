@@ -23,6 +23,8 @@
 ScreenMap includes an advanced feature to detect physical miniatures placed on the physical screen using an overhead camera.
 - **OpenCvSharp & ArUco**: Utilizes OpenCV for image processing. It detects ArUco markers (fiducials) to calibrate and align the camera feed with the digital map on the screen.
 - **`DetectionService.cs`**: Constantly compares (diffs) the warped camera feed against a "clean" render of the digital map (`RenderSnapshotBitmap(..., includeDetections: false)`). This allows the system to isolate and identify physical figurines placed on the screen.
+- **`FigurineDetector.cs`**: Finds the figurines in one frame. Each filmed pixel is compared with the map colors within a few pixels of it. Touching figurines are split using the grid scale, and `CameraPose.cs` moves each position from the middle of the picture to the base. If one or two markers are covered, the last alignment is reused as long as the camera has not moved.
+- **`FigurineTracker.cs`**: Follows figurines between frames, in screen coordinates. One must be seen twice before it is shown and may be missed twice before it is dropped. While anything is appearing or missing, detection runs every 0.5 s instead of the configured interval.
 - **`CameraPreviewForm.cs`**: Provides a live diagnostic preview of the camera feed and isolated figurine crops to assist the GM in aiming and configuring the camera.
 
 ### Remote Access & Web Server
