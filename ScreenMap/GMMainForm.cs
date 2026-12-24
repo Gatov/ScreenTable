@@ -1,7 +1,9 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using ScreenMap.Controls;
 using ScreenMap.Forms;
 using ScreenMap.Logic;
@@ -22,6 +24,7 @@ namespace ScreenMap
         private DetectionService _detectionService;
         private CameraPreviewForm _previewForm;
         private PlayerController _controller;
+        private PlayersForm _playerView; // null once the players window is closed
         private MapAutoSaver _autoSaver;
         private bool _autoSaveFailing;
         private static readonly Size CameraSnapshotSize = new Size(960, 540);
@@ -33,9 +36,16 @@ namespace ScreenMap
             // Add scrollbars tho the form so user can scroll to see all controls
             PlayerController controller = new PlayerController();
             _controller = controller;
-            var playerView = new PlayersForm(controller);
-
-            playerView.Show();
+            _playerView = new PlayersForm(controller);
+            _playerView.FullscreenChanged += UpdateSecondScreenButton;
+            _playerView.FormClosed += (_, _) =>
+            {
+                _playerView = null;
+                UpdateSecondScreenButton();
+            };
+            _playerView.Show();
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            UpdateSecondScreenButton();
             gmMapView1.Map.OnMessage += controller.ProcessMessage;
             controller.OnMessage += gmMapView1.Map.ProcessMessage;
             gmMapView1.ToolChange += GmMapViewOnToolChange;
@@ -71,6 +81,7 @@ namespace ScreenMap
 
             FormClosed += (_, _) =>
             {
+                SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 _autoSaver.Dispose();
                 _previewForm?.Dispose();
                 _detectionService?.Dispose();
@@ -98,6 +109,8 @@ namespace ScreenMap
                 "Show the whole map to the players");
             ToolbarIcons.Apply(barButtonItemShare, "share", "Share",
                 "Create a web link to the player view\nand copy it to the clipboard");
+            ToolbarIcons.Apply(barCheckItemSecondScreen, "second-screen", "Second screen",
+                "Show the player view full screen on the other screen\nClick again to return it to a window\nNeeds exactly two screens");
             ToolbarIcons.Apply(barButtonItemCamera, "camera", "Camera settings",
                 "Choose the camera and tune figurine detection");
             ToolbarIcons.Apply(barButtonItemPreview, "preview", "Camera preview",
@@ -111,7 +124,7 @@ namespace ScreenMap
 
             // Wide enough to show the whole toolbar. Set here because the designer size is limited
             // to the screen before it is scaled down.
-            ClientSize = new Size(LogicalToDeviceUnits(1090), ClientSize.Height);
+            ClientSize = new Size(LogicalToDeviceUnits(1200), ClientSize.Height);
         }
 
         // These act on the open map; sharing and camera setup work without one.
@@ -125,6 +138,42 @@ namespace ScreenMap
             barListItemBrushes.Enabled = hasMap;
             barButtonItemRevealAll.Enabled = hasMap;
             barButtonItemAutoSensitivity.Enabled = hasMap;
+        }
+
+        private Rectangle? FindPlayerScreen() =>
+            PlayerScreen.Find(Screen.AllScreens.Select(x => x.Bounds).ToArray(), Screen.FromRectangle(Bounds).Bounds);
+
+        private void UpdateSecondScreenButton()
+        {
+            if (IsDisposed) return;
+            barCheckItemSecondScreen.Enabled = _playerView != null && FindPlayerScreen() != null;
+            barCheckItemSecondScreen.Checked = _playerView?.IsFullscreen == true;
+        }
+
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired) { BeginInvoke(new Action(() => OnDisplaySettingsChanged(sender, e))); return; }
+            // With its screen gone, the borderless player view would land on top of the GM window.
+            if (_playerView is { IsFullscreen: true } && Screen.AllScreens.Length == 1)
+                _playerView.ExitFullscreen();
+            UpdateSecondScreenButton();
+        }
+
+        private void barCheckItemSecondScreen_CheckedChanged(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
+        {
+            // Also raised when UpdateSecondScreenButton syncs the button; then there is nothing to do.
+            if (_playerView == null || barCheckItemSecondScreen.Checked == _playerView.IsFullscreen) return;
+
+            if (_playerView.IsFullscreen)
+                _playerView.ExitFullscreen();
+            else if (FindPlayerScreen() is { } screen)
+            {
+                _playerView.ShowFullscreen(screen);
+                _playerView.Activate(); // Windows hides that screen's taskbar only for an activated window
+                Activate();
+            }
+            UpdateSecondScreenButton();
         }
 
         private void OnAutoSaveAttempted(Exception error)

@@ -1,6 +1,7 @@
-﻿using System.Drawing;
+﻿using System;
+using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
-using DevExpress.Utils.Extensions;
 using ScreenMap.Controls;
 using ScreenMap.Logic;
 
@@ -10,8 +11,10 @@ namespace ScreenMap
     {
         private readonly PlayerController _playerController;
         private readonly PlayersMapView _plyersView;
-        private bool _fullscreen = false;
         private Rectangle _savedLocation;
+
+        public bool IsFullscreen { get; private set; }
+        public event Action FullscreenChanged;
 
         public PlayersForm(PlayerController playerController)
         {
@@ -31,16 +34,34 @@ namespace ScreenMap
         {
             if (e.Alt == true && e.KeyCode == Keys.Enter)
             {
-                _fullscreen = !_fullscreen;
-                if (_fullscreen)
-                    _savedLocation = this.Bounds;
-                this.SetWindowStateFast(_fullscreen?FormWindowState.Maximized:FormWindowState.Normal);
-                this.FormBorderStyle = _fullscreen ? FormBorderStyle.None : FormBorderStyle.Sizable;
+                if (IsFullscreen) ExitFullscreen();
+                else ShowFullscreen(Screen.FromControl(this).Bounds);
                 e.SuppressKeyPress = true;
-                if (!_fullscreen)
-                    this.SetBounds(_savedLocation);
-
             }
+        }
+
+        /// <summary>Covers the given screen area, taskbar included.</summary>
+        public void ShowFullscreen(Rectangle screenBounds)
+        {
+            if (!IsFullscreen)
+                _savedLocation = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            WindowState = FormWindowState.Normal;
+            FormBorderStyle = FormBorderStyle.None;
+            Bounds = screenBounds;
+            IsFullscreen = true;
+            FullscreenChanged?.Invoke();
+        }
+
+        public void ExitFullscreen()
+        {
+            if (!IsFullscreen) return;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            // The window may have come from a screen that has since been unplugged.
+            if (!Screen.AllScreens.Any(x => x.WorkingArea.IntersectsWith(_savedLocation)))
+                _savedLocation.Location = Screen.PrimaryScreen.WorkingArea.Location;
+            Bounds = _savedLocation;
+            IsFullscreen = false;
+            FullscreenChanged?.Invoke();
         }
 
     }
