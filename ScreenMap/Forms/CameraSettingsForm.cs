@@ -8,6 +8,7 @@ namespace ScreenMap.Forms;
 public class CameraSettingsForm : Form
 {
     private readonly CameraSettings _settings;
+    private readonly Func<int[]> _enumerateDevices;
     private readonly ComboBox _deviceCombo;
     private readonly TrackBar _intervalSlider;
     private readonly Label _intervalLabel;
@@ -23,8 +24,10 @@ public class CameraSettingsForm : Form
 
     public CameraSettings Result => _settings;
 
-    public CameraSettingsForm(CameraSettings settings)
+    /// <param name="enumerateDevices">Finds camera indices; defaults to probing the real devices.</param>
+    public CameraSettingsForm(CameraSettings settings, Func<int[]> enumerateDevices = null)
     {
+        _enumerateDevices = enumerateDevices ?? (() => OpenCvCameraSource.EnumerateDevices());
         _settings = settings;
         Text = "Camera Settings";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -111,6 +114,7 @@ public class CameraSettingsForm : Form
             TickFrequency = 5,
             Value = Math.Clamp((int)Math.Round(settings.IntervalSeconds * 10), 10, 50)
         };
+        _intervalSlider.Tag = _intervalSlider.Value;
         _intervalSlider.ValueChanged += (_, _) => UpdateIntervalLabel();
         detectLayout.Controls.Add(_intervalLabel);
         detectLayout.Controls.Add(_intervalSlider);
@@ -127,6 +131,7 @@ public class CameraSettingsForm : Form
             TickFrequency = 10,
             Value = Math.Clamp(settings.DiffThreshold, 20, 150)
         };
+        _thresholdSlider.Tag = _thresholdSlider.Value;
         _thresholdSlider.ValueChanged += (_, _) => UpdateThresholdLabel();
         detectLayout.Controls.Add(_thresholdLabel);
         detectLayout.Controls.Add(_thresholdSlider);
@@ -145,25 +150,28 @@ public class CameraSettingsForm : Form
             TickFrequency = 1,
             Value = Math.Clamp((int)Math.Round(settings.MinObjectCells), 1, 6)
         };
+        _minSizeSlider.Tag = _minSizeSlider.Value;
         _minSizeSlider.ValueChanged += (_, _) => UpdateMinSizeLabel();
         detectLayout.Controls.Add(_minSizeLabel);
         detectLayout.Controls.Add(_minSizeSlider);
         UpdateMinSizeLabel();
 
         // Lens fisheye/barrel correction (OpenCV k1). The TrackBar is integer-only, so units
-        // 0..40 map to k1 = value / 200.0 — a 0.005 step over 0.000..0.200.
+        // map to k1 = value / 200.0 — a 0.005 step over the range lens calibration can produce.
         _distortionLabel = new Label { AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
         _distortionSlider = new TrackBar
         {
             Dock = DockStyle.Fill,
             MinimumSize = new Size(contentWidth, 0),
-            Minimum = 0,
-            Maximum = 40,
+            Minimum = (int)(LensCalibrator.MinK1 * 200),
+            Maximum = (int)(LensCalibrator.MaxK1 * 200),
             SmallChange = 1,
             LargeChange = 5,
-            TickFrequency = 5,
-            Value = Math.Clamp((int)Math.Round(settings.LensDistortionK1 * 200), 0, 40)
+            TickFrequency = 20,
+            Value = Math.Clamp((int)Math.Round(settings.LensDistortionK1 * 200),
+                (int)(LensCalibrator.MinK1 * 200), (int)(LensCalibrator.MaxK1 * 200))
         };
+        _distortionSlider.Tag = _distortionSlider.Value;
         _distortionSlider.ValueChanged += (_, _) => UpdateDistortionLabel();
         detectLayout.Controls.Add(_distortionLabel);
         detectLayout.Controls.Add(_distortionSlider);
@@ -244,18 +252,26 @@ public class CameraSettingsForm : Form
 
         okBtn.Click += (_, _) =>
         {
-            _settings.DeviceIndex = _deviceCombo.SelectedItem is DeviceItem item ? item.Index : 0;
-            _settings.IntervalSeconds = _intervalSlider.Value / 10.0;
-            _settings.DiffThreshold = _thresholdSlider.Value;
-            _settings.MinObjectCells = _minSizeSlider.Value;
-            _settings.LensDistortionK1 = _distortionSlider.Value / 200.0;
-            _settings.Enabled = _enabledCheck.Checked;
-            _settings.ShowOnGmView = _showGmCheck.Checked;
-            _settings.ShowFigurines = _showFiguresCheck.Checked;
+            ApplyToSettings();
             _settings.Save();
         };
 
         PopulateDevices();
+    }
+
+    /// <summary>Copies the dialog's values into the settings object. Does not save it.</summary>
+    public void ApplyToSettings()
+    {
+        _settings.DeviceIndex = _deviceCombo.SelectedItem is DeviceItem item ? item.Index : 0;
+        // Read all of them before writing: each falls back to the current setting.
+        var (interval, threshold, minCells, k1) = (IntervalSeconds, DiffThreshold, MinObjectCells, LensDistortionK1);
+        _settings.IntervalSeconds = interval;
+        _settings.DiffThreshold = threshold;
+        _settings.MinObjectCells = minCells;
+        _settings.LensDistortionK1 = k1;
+        _settings.Enabled = _enabledCheck.Checked;
+        _settings.ShowOnGmView = _showGmCheck.Checked;
+        _settings.ShowFigurines = _showFiguresCheck.Checked;
     }
 
     private static GroupBox NewGroup(string text) => new()
@@ -268,25 +284,39 @@ public class CameraSettingsForm : Form
         Padding = new Padding(6, 4, 6, 6),
     };
 
+    // Sliders move in coarse steps, but tuning and calibration store finer values. A slider the
+    // user has not moved therefore stands for the exact stored value, not its rounded position.
+    private double IntervalSeconds =>
+        Moved(_intervalSlider) ? _intervalSlider.Value / 10.0 : _settings.IntervalSeconds;
+    private int DiffThreshold =>
+        Moved(_thresholdSlider) ? _thresholdSlider.Value : _settings.DiffThreshold;
+    private double MinObjectCells =>
+        Moved(_minSizeSlider) ? _minSizeSlider.Value : _settings.MinObjectCells;
+    private double LensDistortionK1 =>
+        Moved(_distortionSlider) ? _distortionSlider.Value / 200.0 : _settings.LensDistortionK1;
+
+    // Each slider's starting position is kept in its Tag.
+    private static bool Moved(TrackBar slider) => slider.Tag is int start && slider.Value != start;
+
     private void UpdateIntervalLabel()
     {
-        _intervalLabel.Text = $"Detection interval: {_intervalSlider.Value / 10.0:0.0} s";
+        _intervalLabel.Text = $"Detection interval: {IntervalSeconds:0.0#} s";
     }
 
     private void UpdateThresholdLabel()
     {
-        _thresholdLabel.Text = $"Sensitivity threshold: {_thresholdSlider.Value}  (lower = more sensitive)";
+        _thresholdLabel.Text = $"Sensitivity threshold: {DiffThreshold}  (lower = more sensitive)";
     }
 
     private void UpdateMinSizeLabel()
     {
-        int cells = _minSizeSlider.Value;
-        _minSizeLabel.Text = $"Min object size: {cells} cell{(cells == 1 ? "" : "s")} (one cell = 2.5 cm)";
+        double cells = MinObjectCells;
+        _minSizeLabel.Text = $"Min object size: {cells:0.##} cell{(cells == 1 ? "" : "s")} (one cell = 2.5 cm)";
     }
 
     private void UpdateDistortionLabel()
     {
-        _distortionLabel.Text = $"Lens distortion: {_distortionSlider.Value / 200.0:0.000}  (0 = none)";
+        _distortionLabel.Text = $"Lens distortion: {LensDistortionK1:0.000}  (0 = none)";
     }
 
     private void PopulateDevices()
@@ -294,7 +324,7 @@ public class CameraSettingsForm : Form
         _deviceCombo.Items.Clear();
         // Always include the configured device: a device currently in use (e.g. by an
         // open preview) fails the exclusive DSHOW probe and would otherwise vanish.
-        var indices = new System.Collections.Generic.SortedSet<int>(OpenCvCameraSource.EnumerateDevices())
+        var indices = new System.Collections.Generic.SortedSet<int>(_enumerateDevices())
         {
             _settings.DeviceIndex
         };

@@ -24,13 +24,18 @@ public sealed class LensCalibrationResult
 /// <summary>
 /// Fits a parametric lens model (radial k1,k2 about a solved off-center principal point) from a
 /// single dense set of chessboard-corner correspondences between the camera frame and the known
-/// screen coordinates. Nested coarse-to-fine search: outer over (cx,cy,k1,k2); inner solves the
-/// best-fit homography and measures corner reprojection RMS. No multi-view (screen is one plane).
+/// screen coordinates. A coarse grid search over (cx,cy,k1,k2) finds the right area and a simplex
+/// search refines it; for every candidate, an inner step solves the best-fit homography and measures corner reprojection RMS. No multi-view (screen is one plane).
 /// </summary>
 public sealed class LensCalibrator
 {
-    /// <summary>Fit is rejected above this reprojection RMS (screen pixels).</summary>
-    public double MaxAcceptableRmsPx { get; set; } = 6.0;
+    /// <summary>Range searched for k1. Barrel lenses (typical wide-angle webcams) are negative.
+    /// A fit that ends on either limit is rejected: the real value lies outside.</summary>
+    public const double MinK1 = -0.6, MaxK1 = 0.6;
+
+    /// <summary>Fit is rejected above this reprojection RMS (screen pixels). A clean fit is well
+    /// under 1 px, and the detector only tolerates errors of about 4 px.</summary>
+    public double MaxAcceptableRmsPx { get; set; } = 2.0;
 
     /// <summary>
     /// Tikhonov weight applied to (k1^2 + k2^2) when the search selects among candidate fits. The
@@ -39,10 +44,11 @@ public sealed class LensCalibrator
     /// (sub-1%) RMS improvement over the true zero-distortion optimum. This penalty makes the search
     /// require real evidence (many pixels of RMS improvement) before it will report nonzero k1/k2,
     /// while barely nudging a genuinely-distorted fit, where the RMS gain from correct k1/k2 is large.
+    /// Chosen on simulated lenses: 2.0 visibly under-corrects strong lenses, 0 lets noise in.
     /// Does not affect the reported <see cref="LensCalibrationResult.RmsReprojPx"/>, which is always
     /// the pure (unpenalized) reprojection RMS of the winning candidate.
     /// </summary>
-    public double RegularizationLambda { get; set; } = 2.0;
+    public double RegularizationLambda { get; set; } = 0.5;
 
     public LensCalibrationResult Calibrate(IReadOnlyList<Point2f> detectedCorners,
         IReadOnlyList<PointF> knownScreenCorners, Size frameSize)
@@ -57,8 +63,8 @@ public sealed class LensCalibrator
             known[i] = new Point2f(knownScreenCorners[i].X, knownScreenCorners[i].Y);
 
         // Search ranges (see plan). lo/hi per axis: cxFrac, cyFrac, k1, k2.
-        double[] lo = { 0.35, 0.35, -0.05, -0.15 };
-        double[] hi = { 0.65, 0.65, 0.30, 0.15 };
+        double[] lo = { 0.35, 0.35, MinK1, -0.15 };
+        double[] hi = { 0.65, 0.65, MaxK1, 0.15 };
         double[] best = { 0.5, 0.5, 0.0, 0.0 };
         // Seed with the actual RMS of the initial guess (centered, undistorted) so this baseline
         // competes fairly against the grid samples. Without this, the coarse per-axis grids (which
@@ -106,6 +112,22 @@ public sealed class LensCalibrator
             }
         }
 
+        // The four parameters partly compensate each other, so the best fits form a narrow diagonal
+        // valley that an axis-aligned grid cannot follow.
+        best = Refine(best, origLo, origHi, v =>
+            Reproject(detected, known, frameSize, v[0], v[1], v[2], v[3])
+            + RegularizationLambda * (v[2] * v[2] + v[3] * v[3]));
+        bestRms = Reproject(detected, known, frameSize, best[0], best[1], best[2], best[3]);
+
+        const double edge = 0.005;
+        if (best[2] <= MinK1 + edge || best[2] >= MaxK1 - edge)
+            return new LensCalibrationResult
+            {
+                Success = false,
+                RmsReprojPx = bestRms,
+                Message = $"calibration failed: lens distortion is outside the supported range (k1 {MinK1} to {MaxK1})"
+            };
+
         bool ok = bestRms <= MaxAcceptableRmsPx;
         return new LensCalibrationResult
         {
@@ -116,6 +138,72 @@ public sealed class LensCalibrator
                 ? $"lens calibrated: cx={best[0]:F3} cy={best[1]:F3} k1={best[2]:F3} k2={best[3]:F3} (rms {bestRms:F2}px)"
                 : $"calibration failed: reprojection {bestRms:F1}px too high — reduce glare, refocus, retry"
         };
+    }
+
+    /// <summary>Nelder-Mead simplex search from <paramref name="start"/>, kept inside the limits.</summary>
+    private static double[] Refine(double[] start, double[] lo, double[] hi, Func<double[], double> objective)
+    {
+        const int iterations = 300;
+        const double tolerance = 1e-7;
+        int n = start.Length;
+        double[] Clamp(double[] v)
+        {
+            for (int a = 0; a < n; a++) v[a] = Math.Clamp(v[a], lo[a], hi[a]);
+            return v;
+        }
+
+        var simplex = new (double[] X, double Y)[n + 1];
+        simplex[0] = (start, objective(start));
+        for (int i = 0; i < n; i++)
+        {
+            var x = (double[])start.Clone();
+            double step = (hi[i] - lo[i]) / 10;
+            x[i] += x[i] + step <= hi[i] ? step : -step;
+            simplex[i + 1] = (x, objective(x));
+        }
+
+        for (int iter = 0; iter < iterations; iter++)
+        {
+            Array.Sort(simplex, (a, b) => a.Y.CompareTo(b.Y));
+            var worst = simplex[n];
+            if (worst.Y - simplex[0].Y < tolerance) break;
+
+            var center = new double[n];
+            for (int i = 0; i < n; i++)
+                for (int a = 0; a < n; a++) center[a] += simplex[i].X[a] / n;
+            // t = -1 mirrors the worst point through the center, -2 goes further, +-0.5 pulls it in.
+            (double[] X, double Y) Try(double t)
+            {
+                var x = new double[n];
+                for (int a = 0; a < n; a++) x[a] = center[a] + t * (worst.X[a] - center[a]);
+                Clamp(x);
+                return (x, objective(x));
+            }
+
+            var reflected = Try(-1);
+            if (reflected.Y < simplex[0].Y)
+            {
+                var expanded = Try(-2);
+                simplex[n] = expanded.Y < reflected.Y ? expanded : reflected;
+            }
+            else if (reflected.Y < simplex[n - 1].Y)
+                simplex[n] = reflected;
+            else
+            {
+                var contracted = Try(reflected.Y < worst.Y ? -0.5 : 0.5);
+                if (contracted.Y < Math.Min(reflected.Y, worst.Y))
+                    simplex[n] = contracted;
+                else
+                    for (int i = 1; i <= n; i++) // shrink everything toward the best point
+                    {
+                        var x = new double[n];
+                        for (int a = 0; a < n; a++) x[a] = (simplex[i].X[a] + simplex[0].X[a]) / 2;
+                        simplex[i] = (x, objective(x));
+                    }
+            }
+        }
+        Array.Sort(simplex, (a, b) => a.Y.CompareTo(b.Y));
+        return simplex[0].X;
     }
 
     // RMS pixel error of the known corners after undistort(candidate) + best-fit homography.

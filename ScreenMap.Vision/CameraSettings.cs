@@ -20,7 +20,7 @@ public class CameraSettings
     public double MinObjectCells { get; set; } = 1.0;
     public int DiffThreshold { get; set; } = 70;
     /// <summary>Fisheye/barrel lens distortion coefficient (OpenCV k1). 0 = no correction. Set by
-    /// Auto-distortion or the manual slider; applied to every detection frame before warping.</summary>
+    /// lens calibration or the manual slider; applied to every detection frame before warping.</summary>
     public double LensDistortionK1 { get; set; } = 0.0;
     /// <summary>Second radial distortion coefficient (OpenCV k2). 0 = none. Set by lens calibration.</summary>
     public double LensDistortionK2 { get; set; } = 0.0;

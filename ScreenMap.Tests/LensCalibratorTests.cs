@@ -121,6 +121,49 @@ public class LensCalibratorTests
         Assert.That(r.RmsReprojPx, Is.LessThan(1.5));
     }
 
+    // Negative k1 is what typical wide-angle webcams have.
+    [TestCase(-0.4)]
+    [TestCase(-0.2)]
+    [TestCase(0.45)]
+    public void Calibrate_StrongDistortion_IsActuallyCorrected(double k1)
+    {
+        var frame = new Size(1280, 720);
+        var known = CalibrationPatternRenderer.GetBoardCorners(new SizeF(960, 540), out _);
+        var detected = SynthesizeDetectedCorners(known, frame, 0.52, 0.48, k1, 0.0);
+
+        var r = new LensCalibrator().Calibrate(detected, known, frame);
+
+        Assert.That(r.Success, Is.True, r.Message);
+        Assert.That(r.K1, Is.EqualTo(k1).Within(0.05));
+        Assert.That(r.RmsReprojPx, Is.LessThan(0.3));
+    }
+
+    [Test]
+    public void Calibrate_DistortionBeyondTheSearchRange_Fails()
+    {
+        var frame = new Size(1280, 720);
+        var known = CalibrationPatternRenderer.GetBoardCorners(new SizeF(960, 540), out _);
+        var detected = SynthesizeDetectedCorners(known, frame, 0.5, 0.5, 0.9, 0.0);
+
+        var r = new LensCalibrator { MaxAcceptableRmsPx = double.MaxValue }.Calibrate(detected, known, frame);
+
+        Assert.That(r.Success, Is.False);
+        Assert.That(r.Message, Does.Contain("range"));
+    }
+
+    [Test]
+    public void Calibrate_CornersThreePixelsOff_Fails()
+    {
+        var frame = new Size(960, 540);
+        var known = CalibrationPatternRenderer.GetBoardCorners(new SizeF(960, 540), out _);
+        // Alternating shifts cannot be explained by any lens or viewing angle.
+        var detected = known.Select((p, i) => new Point2f(p.X + (i % 2 == 0 ? 3 : -3), p.Y)).ToList();
+
+        var r = new LensCalibrator().Calibrate(detected, known, frame);
+
+        Assert.That(r.Success, Is.False, r.Message);
+    }
+
     [Test]
     public void Calibrate_FromPerspectiveWarpedBoardImage_RecoversNearZeroDistortion()
     {

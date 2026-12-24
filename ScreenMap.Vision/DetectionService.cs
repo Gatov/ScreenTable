@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Threading.Tasks;
 using OpenCvSharp.Extensions;
 using Mat = OpenCvSharp.Mat;
 
@@ -11,6 +12,7 @@ public sealed class DetectionService : IDisposable
     private readonly Func<Size, RectangleF> _getViewRect;
     private readonly Func<Size, float> _getPixelsPerCell;
     private readonly Action<bool> _showCalibrationPattern;
+    private readonly Func<int, ICameraSource> _openCamera;
     private readonly Size _playerViewSize;
     private readonly DetectionStore _store;
     private readonly FigurineDetector _detector = new();
@@ -26,6 +28,7 @@ public sealed class DetectionService : IDisposable
     private System.Threading.Timer _timer;
     private volatile CameraSettings _settings;
     private bool _previewActive;          // a preview window wants frames (UI-thread only).
+    private volatile bool _calibrating;
     private DateTime _lastProcessUtc = DateTime.MinValue;
     private volatile bool _disposed;
 
@@ -62,8 +65,10 @@ public sealed class DetectionService : IDisposable
     public DetectionService(DetectionStore store, Func<Size, Bitmap> renderPlayerView,
         Func<Size, RectangleF> getViewRect, Size playerViewSize,
         Func<Size, float> getPixelsPerCell = null,
-        Action<bool> showCalibrationPattern = null)
+        Action<bool> showCalibrationPattern = null,
+        Func<int, ICameraSource> openCamera = null)
     {
+        _openCamera = openCamera ?? (index => new OpenCvCameraSource(index));
         _store = store;
         _renderPlayerView = renderPlayerView;
         _getViewRect = getViewRect;
@@ -89,117 +94,13 @@ public sealed class DetectionService : IDisposable
     }
 
     /// <summary>
-    /// Runs the lens-distortion sweep against the latest camera frame: the user has cleared the
-    /// table so only the map and its four markers show. Finds the k1 that best straightens the map,
-    /// writes it into the shared settings, applies it to the live detector, and persists. Returns
-    /// the outcome for the caller to display. Call on the UI thread.
-    /// </summary>
-    public AutoTuneResult AutoTuneDistortion()
-        => RunTune((tuner, frame, view, ppc) => tuner.TuneDistortion(frame, view, ppc), (result) =>
-        {
-            _settings.LensDistortionK1 = result.LensDistortionK1;
-            _detector.LensDistortionK1 = _settings.LensDistortionK1;
-        });
-
-    /// <summary>
     /// Runs the sensitivity sweep against the latest camera frame: the user has placed a single
-    /// minimal-size (one-cell) token on the map. Undistorts using the currently stored
-    /// <see cref="CameraSettings.LensDistortionK1"/>, finds the sensitivity (and min size) that
-    /// isolate the token, writes the result into the shared settings, applies it to the live
-    /// detector, and persists. Returns the outcome for the caller to display. Call on the UI thread.
+    /// minimal-size (one-cell) token on the map. Undistorts using the currently stored lens model,
+    /// finds the sensitivity (and min size) that isolate the token, writes the result into the
+    /// shared settings, applies it to the live detector, and persists. Returns the outcome for the
+    /// caller to display. Call on the UI thread.
     /// </summary>
     public AutoTuneResult AutoTuneSensitivity()
-        => RunTune((tuner, frame, view, ppc) =>
-            tuner.TuneSensitivity(frame, view, ppc, _settings.LensDistortionK1), (result) =>
-        {
-            _settings.DiffThreshold = result.DiffThreshold;
-            if (result.MinObjectCells > 0) _settings.MinObjectCells = result.MinObjectCells;
-            else _settings.MinBlobAreaPx = result.MinBlobAreaPx;
-            _detector.DiffThreshold = _settings.DiffThreshold;
-            _detector.MinObjectCells = _settings.MinObjectCells;
-            _detector.MinBlobAreaPx = _settings.MinBlobAreaPx;
-        });
-
-    /// <summary>
-    /// Runs lens calibration: displays a chessboard on the player view, captures a frame, fits the
-    /// lens model (k1,k2 about a solved off-center principal point) against the board's known screen
-    /// corners, writes it into settings, applies it to the live detector, and persists. Restores the
-    /// normal player view before returning. Call on the UI thread.
-    /// </summary>
-    public LensCalibrationResult CalibrateLens()
-    {
-        if (_settings == null)
-            return new LensCalibrationResult { Success = false, Message = "camera not configured yet" };
-        if (_showCalibrationPattern == null)
-            return new LensCalibrationResult { Success = false, Message = "calibration display not available" };
-
-        try
-        {
-            var shownAtUtc = DateTime.UtcNow;
-            _showCalibrationPattern(true);
-            // Wait for a frame the camera grabbed at least CalibrationSettleMs AFTER the board went
-            // up — long enough for the screen to repaint and the (latency-buffered) camera to
-            // actually film the board. Grabbing the latest frame immediately returns the pre-board
-            // image ("chessboard not found"). The grab timer keeps publishing on its own thread.
-            if (!TryGetFrameAfter(shownAtUtc.AddMilliseconds(CalibrationSettleMs),
-                    CalibrationCaptureTimeoutMs, out var frame))
-                return new LensCalibrationResult
-                {
-                    Success = false,
-                    Message = "no fresh camera frame — open the preview and keep the camera running, then retry"
-                };
-
-            using (frame)
-            {
-                var known = CalibrationPatternRenderer.GetBoardCorners(
-                    new SizeF(_playerViewSize.Width, _playerViewSize.Height), out var rc);
-                var result = new LensCalibrator().Calibrate(frame, known, rc);
-                if (!result.Success) return result;
-
-                _settings.LensCenterXFrac = result.Cx;
-                _settings.LensCenterYFrac = result.Cy;
-                _settings.LensDistortionK1 = result.K1;
-                _settings.LensDistortionK2 = result.K2;
-                _detector.LensCenterXFrac = result.Cx;
-                _detector.LensCenterYFrac = result.Cy;
-                _detector.LensDistortionK1 = result.K1;
-                _detector.LensDistortionK2 = result.K2;
-                _settings.Save();
-                DetectionsUpdated?.Invoke();
-
-                // Verification overlay: warp the just-captured frame with the fitted model over the
-                // ideal board so the user can judge mapping quality. Best-effort — a null overlay
-                // (markers momentarily lost) does not fail an otherwise-good calibration.
-                using (var boardBmp = new Bitmap(_playerViewSize.Width, _playerViewSize.Height))
-                {
-                    using (var g = Graphics.FromImage(boardBmp))
-                        CalibrationPatternRenderer.DrawCalibrationBoard(g,
-                            new SizeF(_playerViewSize.Width, _playerViewSize.Height));
-                    using (var overlayDetector = new FigurineDetector
-                    {
-                        LensDistortionK1 = result.K1,
-                        LensDistortionK2 = result.K2,
-                        LensCenterXFrac = result.Cx,
-                        LensCenterYFrac = result.Cy
-                    })
-                    {
-                        result.AlignmentOverlay = overlayDetector.RenderAlignmentOverlay(frame, boardBmp);
-                    }
-                }
-                return result;
-            }
-        }
-        finally
-        {
-            _showCalibrationPattern(false);
-        }
-    }
-
-    // Shared plumbing for the two auto-tune buttons: grab a frame + reference view, run the given
-    // sweep, and on success let the caller commit the result into settings/detector before saving.
-    private AutoTuneResult RunTune(
-        Func<AutoTuner, Mat, Bitmap, float, AutoTuneResult> sweep,
-        Action<AutoTuneResult> commit)
     {
         if (_settings == null)
             return new AutoTuneResult { Success = false, Message = "camera not configured yet" };
@@ -213,14 +114,108 @@ public sealed class DetectionService : IDisposable
                 return new AutoTuneResult { Success = false, Message = "no map loaded" };
 
             float ppc = _getPixelsPerCell?.Invoke(_playerViewSize) ?? 0f;
-            var result = sweep(new AutoTuner(), frame, view, ppc);
+            var result = new AutoTuner().TuneSensitivity(frame, view, ppc,
+                _settings.LensCenterXFrac, _settings.LensCenterYFrac,
+                _settings.LensDistortionK1, _settings.LensDistortionK2);
             if (!result.Success) return result;
 
-            commit(result);
+            _settings.DiffThreshold = result.DiffThreshold;
+            if (result.MinObjectCells > 0) _settings.MinObjectCells = result.MinObjectCells;
+            else _settings.MinBlobAreaPx = result.MinBlobAreaPx;
+            _detector.DiffThreshold = _settings.DiffThreshold;
+            _detector.MinObjectCells = _settings.MinObjectCells;
+            _detector.MinBlobAreaPx = _settings.MinBlobAreaPx;
             _settings.Save();
             DetectionsUpdated?.Invoke();
             return result;
         }
+    }
+
+    /// <summary>
+    /// Runs lens calibration: displays a chessboard on the player view, captures a frame, fits the
+    /// lens model (k1,k2 about a solved off-center principal point) against the board's known screen
+    /// corners, writes it into settings, applies it to the live detector, and persists. Restores the
+    /// normal player view before returning. Call on the UI thread; it stays responsive meanwhile,
+    /// which matters because a detection cycle already in flight needs it to finish.
+    /// </summary>
+    public async Task<LensCalibrationResult> CalibrateLensAsync()
+    {
+        if (_settings == null)
+            return new LensCalibrationResult { Success = false, Message = "camera not configured yet" };
+        if (_showCalibrationPattern == null)
+            return new LensCalibrationResult { Success = false, Message = "calibration display not available" };
+        if (_calibrating)
+            return new LensCalibrationResult { Success = false, Message = "calibration is already running" };
+
+        _calibrating = true; // pauses detection, which would only diff the board against the map
+        try
+        {
+            ReconcileCamera(); // grab frames fast, whatever the detection interval is
+            var shownAtUtc = DateTime.UtcNow;
+            _showCalibrationPattern(true);
+            // Wait for a frame the camera grabbed at least CalibrationSettleMs AFTER the board went
+            // up — long enough for the screen to repaint and the (latency-buffered) camera to
+            // actually film the board. Grabbing the latest frame immediately returns the pre-board
+            // image ("chessboard not found").
+            using var frame = await Task.Run(() =>
+                TryGetFrameAfter(shownAtUtc.AddMilliseconds(CalibrationSettleMs),
+                    CalibrationCaptureTimeoutMs, out var f) ? f : null);
+            if (frame == null)
+                return new LensCalibrationResult
+                {
+                    Success = false,
+                    Message = "no fresh camera frame — open the preview and keep the camera running, then retry"
+                };
+
+            // Drawn here, not in the background: the marker bitmaps are shared with the player view.
+            using var boardBmp = new Bitmap(_playerViewSize.Width, _playerViewSize.Height);
+            using (var g = Graphics.FromImage(boardBmp))
+                CalibrationPatternRenderer.DrawCalibrationBoard(g,
+                    new SizeF(_playerViewSize.Width, _playerViewSize.Height));
+
+            var result = await Task.Run(() => FitLens(frame, boardBmp));
+            if (!result.Success || _disposed) return result;
+
+            _settings.LensCenterXFrac = result.Cx;
+            _settings.LensCenterYFrac = result.Cy;
+            _settings.LensDistortionK1 = result.K1;
+            _settings.LensDistortionK2 = result.K2;
+            _detector.LensCenterXFrac = result.Cx;
+            _detector.LensCenterYFrac = result.Cy;
+            _detector.LensDistortionK1 = result.K1;
+            _detector.LensDistortionK2 = result.K2;
+            _settings.Save();
+            DetectionsUpdated?.Invoke();
+            return result;
+        }
+        finally
+        {
+            _showCalibrationPattern(false);
+            _lastProcessUtc = DateTime.UtcNow; // let the board leave the screen before detecting again
+            _calibrating = false;
+            if (!_disposed) ReconcileCamera();
+        }
+    }
+
+    private LensCalibrationResult FitLens(Mat frame, Bitmap boardBmp)
+    {
+        var known = CalibrationPatternRenderer.GetBoardCorners(
+            new SizeF(_playerViewSize.Width, _playerViewSize.Height), out var rc);
+        var result = new LensCalibrator().Calibrate(frame, known, rc);
+        if (!result.Success) return result;
+
+        // Verification overlay: warp the just-captured frame with the fitted model over the
+        // ideal board so the user can judge mapping quality. Best-effort — a null overlay
+        // (markers momentarily lost) does not fail an otherwise-good calibration.
+        using var overlayDetector = new FigurineDetector
+        {
+            LensDistortionK1 = result.K1,
+            LensDistortionK2 = result.K2,
+            LensCenterXFrac = result.Cx,
+            LensCenterYFrac = result.Cy
+        };
+        result.AlignmentOverlay = overlayDetector.RenderAlignmentOverlay(frame, boardBmp);
+        return result;
     }
 
     /// <summary>
@@ -305,7 +300,7 @@ public sealed class DetectionService : IDisposable
 
         if (!open && !OpenCamera(wantIndex)) return;
 
-        int intervalMs = _previewActive
+        int intervalMs = _previewActive || _calibrating
             ? PreviewTickMs
             : (int)Math.Max(500, (_settings?.IntervalSeconds ?? 2.0) * 1000);
         if (_timer == null)
@@ -319,7 +314,7 @@ public sealed class DetectionService : IDisposable
         ICameraSource cam;
         try
         {
-            cam = new OpenCvCameraSource(index);
+            cam = _openCamera(index);
         }
         catch (Exception ex)
         {
@@ -389,7 +384,7 @@ public sealed class DetectionService : IDisposable
 
         // Decouple the grab rate (fast, for a smooth preview) from the detection rate.
         var settings = _settings;
-        if (settings == null || !settings.Enabled) return;
+        if (settings == null || !settings.Enabled || _calibrating) return;
         var now = DateTime.UtcNow;
         if ((now - _lastProcessUtc).TotalSeconds < Math.Max(0.5, settings.IntervalSeconds)) return;
         _lastProcessUtc = now;
@@ -495,8 +490,8 @@ public sealed class DetectionService : IDisposable
     /// <paramref name="notBeforeUtc"/>, then clones it out (caller disposes). Returns false on
     /// timeout. Calibration uses this to discard stale frames captured before the chessboard was
     /// displayed — the settle margin baked into <paramref name="notBeforeUtc"/> must exceed the
-    /// display-refresh + camera-exposure/transport latency. The grabbing timer runs on its own
-    /// thread, so this UI-thread spin does not stall frame production.</summary>
+    /// display-refresh + camera-exposure/transport latency. Never call it on the UI thread: a
+    /// detection cycle waiting for that thread would stop all further frames.</summary>
     private bool TryGetFrameAfter(DateTime notBeforeUtc, int timeoutMs, out Mat frame)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);

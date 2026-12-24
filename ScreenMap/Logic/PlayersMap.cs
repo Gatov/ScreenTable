@@ -50,6 +50,7 @@ public class PlayersMap : IDisposable
         _hideBrush?.Dispose();
         _originalMap?.Dispose();
 
+        _mapInfo.Marks.Clear(); // they belong to the previous map
         _originalMap = Image.FromStream(mapStream);
         InitializePlayerImage(_originalMap);
         InitializeBrushes(_originalMap);
@@ -104,6 +105,14 @@ public class PlayersMap : IDisposable
         }
 
         NotifyUpdate(rect);
+    }
+
+    public void RevealAll()
+    {
+        // Draw the original directly: the reveal brushes are semitransparent and would leave a fog tint.
+        using (Graphics g = Graphics.FromImage(_playersImage))
+            g.DrawImage(_originalMap, new Rectangle(0, 0, _playersImage.Width, _playersImage.Height));
+        NotifyUpdate();
     }
 
     public void OnPaint(Graphics g, SizeF clientSize)

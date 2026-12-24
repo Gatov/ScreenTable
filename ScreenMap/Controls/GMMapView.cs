@@ -74,6 +74,11 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         DragDrop += OnDragDrop;
     }
 
+    // Without this, WinForms uses the arrow keys to move between controls and tools never see them.
+    protected override bool IsInputKey(Keys keyData) =>
+        (_currentTool is IKeyTool && keyData is (Keys.Left or Keys.Right or Keys.Up or Keys.Down))
+        || base.IsInputKey(keyData);
+
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
         if(_currentTool is IKeyTool keyPressTool)
@@ -148,39 +153,60 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     {
         if (e.Data is DataObject data && data.ContainsFileDropList() && data.GetFileDropList().Count == 1)
         {
-            try
-            {
-                var fileDrop = data.GetFileDropList()[0];
-                if (fileDrop != null)
-                {
-                    try
-                    {
-                        UseWaitCursor = true;
-                        _map.LoadMap(fileDrop);
-                        
-                        //this.Size = _map.OriginalImage.Size;
-                        ZoomLevel = 1; // reset
-                        InitializeTools();
-                        Invalidate();
-                        var form = FindForm();
-                        if (form != null)
-                        {
-                            form.Text = $"GM View:{Path.GetFileNameWithoutExtension(fileDrop)}";
-                        }
-                    }
-                    finally
-                    {
-                        UseWaitCursor = false;
-                    }
-                }
-            }
-            catch (Exception exception)
-            {
-                Console.WriteLine(exception);
-                throw;
-            }
+            var file = data.GetFileDropList()[0];
+            // Deferred so Explorer is not blocked while the map loads or a message is open.
+            if (file != null)
+                BeginInvoke(() => OpenMap(file));
         }
     }
+
+    public void OpenMap(string file)
+    {
+        if (!SaveBeforeLeaving()) return;
+        try
+        {
+            UseWaitCursor = true;
+            _map.LoadMap(file);
+
+            //this.Size = _map.OriginalImage.Size;
+            ZoomLevel = 1; // reset
+            InitializeTools();
+            Invalidate();
+            var form = FindForm();
+            if (form != null)
+            {
+                form.Text = $"GM View:{Path.GetFileNameWithoutExtension(file)}";
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not open {Path.GetFileName(file)}.\n\n{ex.Message}",
+                "Open map", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            UseWaitCursor = false;
+        }
+    }
+
+    /// <summary>Saves pending edits before the current map goes away. Returns false when saving
+    /// failed and the user chose to stay on the map.</summary>
+    public bool SaveBeforeLeaving()
+    {
+        if (!_map.IsDirty) return true;
+        try
+        {
+            _map.SaveMapInfo();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return MessageBox.Show(this,
+                $"The latest changes to this map could not be saved.\n\n{ex.Message}\n\nContinue and lose them?",
+                "Save map", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+        }
+    }
+
     private void InitializeTools()
     {
         DetachTool(_toolCalibrate);
@@ -284,7 +310,15 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
 
     public void SaveFile()
     {
-        _map.SaveMapInfo();
+        try
+        {
+            _map.SaveMapInfo();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"The map could not be saved.\n\n{ex.Message}",
+                "Save map", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     public void SetBrushSize(float brushSizeInCells)
@@ -297,6 +331,12 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     public void SetGridVisible(bool show)
     {
         _map.SetGridVisible(show);
+        Invalidate();
+    }
+
+    public void RevealAll()
+    {
+        _map.RevealAll();
         Invalidate();
     }
 
