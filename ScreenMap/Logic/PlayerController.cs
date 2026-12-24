@@ -60,12 +60,6 @@ public class PlayerController
         return _playersMap?.PixelsPerCell(size) ?? 0f;
     }
 
-    // TEMP DIAGNOSTIC: per-axis pixels-per-cell, to spot non-square (stretched) snapshot cells.
-    public (float x, float y) GetPixelsPerCellXY(Size size)
-    {
-        return _playersMap?.PixelsPerCellXY(size) ?? (0f, 0f);
-    }
-
     public PlayersMap PlayersMap => _playersMap;
 
     /// <summary>Swaps the player-facing view between the normal map and the lens-calibration
@@ -125,6 +119,8 @@ public class PlayerController
             case RevealAtMessage revealAt: _playersMap.RevealAt(revealAt.Location, revealAt.BrushSize, revealAt.Reveal);
                 break; 
             case RevealAllMessage: _playersMap.RevealAll();
+                break;
+            case RestoreFogMessage fog: _playersMap.RestoreFog(fog);
                 break;
             case MarkAtMessage markAt: _playersMap.MarkAt(markAt);
                 break; 

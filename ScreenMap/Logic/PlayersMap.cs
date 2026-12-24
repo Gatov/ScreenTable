@@ -26,6 +26,7 @@ public class PlayersMap : IDisposable
     private float _lastDpiX = 90;
     private float _lastDpiY = 90;
     private SizeF _lastClientSize = new SizeF(100,100);
+    private RectangleF _publishedViewArea;
     private Color _fogOfWar = Color.Tan;
     private bool _showGrid = true;
 
@@ -85,34 +86,54 @@ public class PlayersMap : IDisposable
     public void RevealAt(PointF unscaledPoint, float brushSize, bool revealAtReveal)
     {
         var rect = new RectangleF(unscaledPoint.X - brushSize / 2f, unscaledPoint.Y - brushSize / 2f, brushSize, brushSize);
-        // Reveal at player's view
-        //var rect = new RectangleF(unscaledPoint.X - _brushSize / 2f, unscaledPoint.Y - _brushSize / 2f, _brushSize, _brushSize);
         using (Graphics g = Graphics.FromImage(_playersImage))
-        {
-            g.CompositingMode = CompositingMode.SourceOver;
-            // set the _revealBrush to draw a portion of original image in place
-            var bigger = rect;
-            bigger.Inflate(0.2f * brushSize, 0.2f * brushSize);
-            if (revealAtReveal)
-            {
-                g.FillEllipse(_semiRevealBrush, bigger);
-                g.FillEllipse(_revealBrush, rect);
-            }
-            else
-            {
-                g.FillEllipse(_hideBrush, bigger);
-            }
-        }
+            DrawStroke(g, rect, revealAtReveal);
 
         NotifyUpdate(rect);
     }
 
+    // Never draws outside the rect: that is what the GM view shows as revealed or hidden.
+    private void DrawStroke(Graphics g, RectangleF rect, bool reveal)
+    {
+        g.CompositingMode = CompositingMode.SourceOver;
+        if (reveal)
+        {
+            // The soft edge lies inside the brush.
+            var inner = rect;
+            inner.Inflate(-0.1f * rect.Width, -0.1f * rect.Height);
+            g.FillEllipse(_semiRevealBrush, rect);
+            g.FillEllipse(_revealBrush, inner);
+        }
+        else
+        {
+            g.FillEllipse(_hideBrush, rect);
+        }
+    }
+
     public void RevealAll()
     {
-        // Draw the original directly: the reveal brushes are semitransparent and would leave a fog tint.
         using (Graphics g = Graphics.FromImage(_playersImage))
-            g.DrawImage(_originalMap, new Rectangle(0, 0, _playersImage.Width, _playersImage.Height));
+            DrawWholeMap(g);
         NotifyUpdate();
+    }
+
+    // Draws the original directly: the reveal brushes are semitransparent and would leave a fog tint.
+    private void DrawWholeMap(Graphics g) =>
+        g.DrawImage(_originalMap, new Rectangle(0, 0, _playersImage.Width, _playersImage.Height));
+
+    public void RestoreFog(RestoreFogMessage fog)
+    {
+        using (Graphics g = Graphics.FromImage(_playersImage))
+        {
+            g.SetClip(fog.Area);
+            g.Clear(_fogOfWar); // only inside the clip
+            foreach (var op in fog.Strokes)
+            {
+                if (op.Type == OperationType.RevealAll) DrawWholeMap(g);
+                else DrawStroke(g, op.Bounds, op.Type == OperationType.RevealAt);
+            }
+        }
+        NotifyUpdate(fog.Area);
     }
 
     public void OnPaint(Graphics g, SizeF clientSize)
@@ -120,6 +141,7 @@ public class PlayersMap : IDisposable
         _lastDpiX = g.DpiX;
         _lastDpiY = g.DpiY;
         _lastClientSize = clientSize;
+        PublishViewArea();
         // The player screen is what the detection camera films — it must NEVER show the
         // detection overlay, or the circles get filmed back in and pollute detection.
         // The overlay is added only off-screen for the web/GM (RenderSnapshot).
@@ -273,9 +295,9 @@ public class PlayersMap : IDisposable
         return (x + y) / 2f;
     }
 
-    /// <summary>TEMP DIAGNOSTIC: per-axis pixels-per-cell. They diverge when the snapshot aspect
-    /// differs from the live player-view aspect (the snapshot then renders cells non-square).</summary>
-    public (float x, float y) PixelsPerCellXY(Size snapshotSize)
+    // The axes diverge when the snapshot aspect differs from the live player-view aspect
+    // (the snapshot then renders cells non-square).
+    private (float x, float y) PixelsPerCellXY(Size snapshotSize)
     {
         if (_playersImage == null || _mapInfo.CellSize <= 0) return (0f, 0f);
         var worldRect = LiveViewRect(snapshotSize);
@@ -324,12 +346,24 @@ public class PlayersMap : IDisposable
     {
         _centerUnscaled = centerAtLocation;
         NotifyUpdate();
-        OnMessage?.Invoke(new ClientRectangleMessage(){Rectangle = GetViewAreaInOriginal()});
+        PublishViewArea();
     }
 
     public void UpdateVisibleArea(int clientSizeWidth, int clientSizeHeight)
     {
-        
+        if (clientSizeWidth <= 0 || clientSizeHeight <= 0) return; // minimized
+        _lastClientSize = new SizeF(clientSizeWidth, clientSizeHeight);
+        PublishViewArea();
+    }
+
+    // Tells the GM view what the players see, whenever that changes.
+    private void PublishViewArea()
+    {
+        if (_playersImage == null || _mapInfo.CellSize <= 0) return;
+        var area = GetViewAreaInOriginal();
+        if (area == _publishedViewArea) return;
+        _publishedViewArea = area;
+        OnMessage?.Invoke(new ClientRectangleMessage(){Rectangle = area});
     }
 
     public void UpdateGrid(GridDataMessage gridData)
@@ -338,13 +372,14 @@ public class PlayersMap : IDisposable
         _mapInfo.OffsetX = gridData.OffsetX;
         _mapInfo.OffsetY = gridData.OffsetY;
         NotifyUpdate();
+        PublishViewArea();
     }
 
     public void UpdateZoom(ZoomInMessage zoomMessage)
     {
         _zoomFactor = Math.Max(0.2f, Math.Min(5, _zoomFactor + zoomMessage.Ticks/10F)); // 10%
         NotifyUpdate();
-        OnMessage?.Invoke(new ClientRectangleMessage(){Rectangle = GetViewAreaInOriginal()});
+        PublishViewArea();
     }
 
     public void MarkAt(MarkAtMessage markAt)

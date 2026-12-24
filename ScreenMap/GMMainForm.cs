@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
+using DevExpress.XtraBars;
 using Microsoft.Win32;
 using ScreenMap.Controls;
 using ScreenMap.Forms;
@@ -24,7 +25,7 @@ namespace ScreenMap
         private DetectionService _detectionService;
         private CameraPreviewForm _previewForm;
         private PlayerController _controller;
-        private PlayersForm _playerView; // null once the players window is closed
+        private readonly PlayersForm _playerView; // only hidden when the user closes it
         private MapAutoSaver _autoSaver;
         private bool _autoSaveFailing;
         private static readonly Size CameraSnapshotSize = new Size(960, 540);
@@ -37,20 +38,18 @@ namespace ScreenMap
             PlayerController controller = new PlayerController();
             _controller = controller;
             _playerView = new PlayersForm(controller);
-            _playerView.FullscreenChanged += UpdateSecondScreenButton;
-            _playerView.FormClosed += (_, _) =>
-            {
-                _playerView = null;
-                UpdateSecondScreenButton();
-            };
+            _playerView.FullscreenChanged += UpdatePlayerWindowButtons;
+            _playerView.VisibleChanged += (_, _) => UpdatePlayerWindowButtons();
             _playerView.Show();
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
-            UpdateSecondScreenButton();
+            UpdatePlayerWindowButtons();
             gmMapView1.Map.OnMessage += controller.ProcessMessage;
             controller.OnMessage += gmMapView1.Map.ProcessMessage;
             gmMapView1.ToolChange += GmMapViewOnToolChange;
             gmMapView1.Map.Loaded += UpdateMapButtons;
+            gmMapView1.Map.UndoChanged += UpdateUndoButtons;
             UpdateMapButtons();
+            UpdateUndoButtons();
             //controller.OnMessage += gmMapView1.
             xtraScrollableControl1.AlwaysScrollActiveControlIntoView = false;
 
@@ -99,7 +98,15 @@ namespace ScreenMap
         // Every toolbar item gets an icon, its caption and a tooltip, so they all look and read alike.
         private void InitializeToolbar()
         {
+            ToolbarIcons.Apply(barButtonItemOpen, "open", "Open (Ctrl+O)",
+                "Open a map image or its json file\nYou can also drop the file on the window");
             ToolbarIcons.Apply(barButtonItemSave, "save");
+            ToolbarIcons.Apply(barButtonItemUndo, "undo", "Undo (Ctrl+Z)",
+                "Take back the last reveal, hide, mark or grid change");
+            ToolbarIcons.Apply(barButtonItemRedo, "redo", "Redo (Ctrl+Y)",
+                "Apply the change again");
+            // Their icons say enough, and the toolbar is wide already.
+            barButtonItemUndo.PaintStyle = barButtonItemRedo.PaintStyle = BarItemPaintStyle.CaptionInMenu;
             ToolbarIcons.Apply(barCheckItemCalibrate, "calibrate-grid");
             ToolbarIcons.Apply(barCheckItemMarks, "marks");
             ToolbarIcons.Apply(barListItemBrushes, "brush");
@@ -109,6 +116,8 @@ namespace ScreenMap
                 "Show the whole map to the players");
             ToolbarIcons.Apply(barButtonItemShare, "share", "Share",
                 "Create a web link to the player view\nand copy it to the clipboard");
+            ToolbarIcons.Apply(barCheckItemPlayerWindow, "player-window", "Player window",
+                "Show or hide the window with the player view");
             ToolbarIcons.Apply(barCheckItemSecondScreen, "second-screen", "Second screen",
                 "Show the player view full screen on the other screen\nClick again to return it to a window\nNeeds exactly two screens");
             ToolbarIcons.Apply(barButtonItemCamera, "camera", "Camera settings",
@@ -124,7 +133,8 @@ namespace ScreenMap
 
             // Wide enough to show the whole toolbar. Set here because the designer size is limited
             // to the screen before it is scaled down.
-            ClientSize = new Size(LogicalToDeviceUnits(1200), ClientSize.Height);
+            ClientSize = new Size(
+                Math.Min(LogicalToDeviceUnits(1400), Screen.FromControl(this).WorkingArea.Width), ClientSize.Height);
         }
 
         // These act on the open map; sharing and camera setup work without one.
@@ -140,14 +150,29 @@ namespace ScreenMap
             barButtonItemAutoSensitivity.Enabled = hasMap;
         }
 
+        private void UpdateUndoButtons()
+        {
+            barButtonItemUndo.Enabled = gmMapView1.Map.CanUndo;
+            barButtonItemRedo.Enabled = gmMapView1.Map.CanRedo;
+        }
+
         private Rectangle? FindPlayerScreen() =>
             PlayerScreen.Find(Screen.AllScreens.Select(x => x.Bounds).ToArray(), Screen.FromRectangle(Bounds).Bounds);
 
-        private void UpdateSecondScreenButton()
+        private void UpdatePlayerWindowButtons()
         {
-            if (IsDisposed) return;
-            barCheckItemSecondScreen.Enabled = _playerView != null && FindPlayerScreen() != null;
-            barCheckItemSecondScreen.Checked = _playerView?.IsFullscreen == true;
+            if (IsDisposed || _playerView.IsDisposed) return;
+            barCheckItemPlayerWindow.Checked = _playerView.Visible;
+            barCheckItemSecondScreen.Enabled = FindPlayerScreen() != null;
+            barCheckItemSecondScreen.Checked = _playerView.IsFullscreen;
+        }
+
+        private void barCheckItemPlayerWindow_CheckedChanged(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
+        {
+            // Also raised when UpdatePlayerWindowButtons syncs the button; then there is nothing to do.
+            if (barCheckItemPlayerWindow.Checked == _playerView.Visible) return;
+            if (_playerView.Visible) _playerView.Close();
+            else _playerView.Show();
         }
 
         private void OnDisplaySettingsChanged(object sender, EventArgs e)
@@ -155,25 +180,26 @@ namespace ScreenMap
             if (IsDisposed) return;
             if (InvokeRequired) { BeginInvoke(new Action(() => OnDisplaySettingsChanged(sender, e))); return; }
             // With its screen gone, the borderless player view would land on top of the GM window.
-            if (_playerView is { IsFullscreen: true } && Screen.AllScreens.Length == 1)
+            if (_playerView.IsFullscreen && Screen.AllScreens.Length == 1)
                 _playerView.ExitFullscreen();
-            UpdateSecondScreenButton();
+            UpdatePlayerWindowButtons();
         }
 
         private void barCheckItemSecondScreen_CheckedChanged(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
-            // Also raised when UpdateSecondScreenButton syncs the button; then there is nothing to do.
-            if (_playerView == null || barCheckItemSecondScreen.Checked == _playerView.IsFullscreen) return;
+            // Also raised when UpdatePlayerWindowButtons syncs the button; then there is nothing to do.
+            if (barCheckItemSecondScreen.Checked == _playerView.IsFullscreen) return;
 
             if (_playerView.IsFullscreen)
                 _playerView.ExitFullscreen();
             else if (FindPlayerScreen() is { } screen)
             {
+                _playerView.Show(); // it may have been closed
                 _playerView.ShowFullscreen(screen);
                 _playerView.Activate(); // Windows hides that screen's taskbar only for an activated window
                 Activate();
             }
-            UpdateSecondScreenButton();
+            UpdatePlayerWindowButtons();
         }
 
         private void OnAutoSaveAttempted(Exception error)
@@ -224,11 +250,7 @@ namespace ScreenMap
 
         private void UpdateCameraStatus()
         {
-            var s = _detectionStore.Status;
-            var text = _detectionStore.StatusText;
-            // TEMP DIAGNOSTIC: show per-axis pixels-per-cell for the detection snapshot.
-            var (ppx, ppy) = _controller.GetPixelsPerCellXY(CameraSnapshotSize);
-            barStaticItemCameraStatus.Caption = $"Camera: {text} | ppcXY={ppx:0}/{ppy:0}";
+            barStaticItemCameraStatus.Caption = $"Camera: {_detectionStore.StatusText}";
         }
 
         // One-shot status override for actions (like lens calibration) whose outcome message is
@@ -360,31 +382,40 @@ namespace ScreenMap
 
         private void GmMapViewOnToolChange(ITool obj)
         {
-            barCheckItemCalibrate.Checked = obj is ToolCalibrate;
-            barCheckItemMarks.Checked = obj is MarkingTool;
-            switch (obj)
+            _currentMode = obj switch
             {
-                case ToolCalibrate: _currentMode = Mode.Calibrate; break;
-                case MarkingTool: _currentMode = Mode.Mark; break;
-                default: _currentMode = Mode.Normal; break;
-            }
+                ToolCalibrate => Mode.Calibrate,
+                MarkingTool => Mode.Mark,
+                _ => Mode.Normal
+            };
+            barCheckItemCalibrate.Checked = _currentMode == Mode.Calibrate;
+            barCheckItemMarks.Checked = _currentMode == Mode.Mark;
             barStaticItemHint.Caption = obj.Hint;
         }
 
         private void BarCheckItemCalibrateCheckedChanged(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
-            if (_currentMode == Mode.Normal)
-                _currentMode = Mode.Calibrate;
-            else if (_currentMode == Mode.Calibrate)
-                _currentMode = Mode.Normal;
-            else
-            {
-                barCheckItemCalibrate.Checked = false;
-                return;
-            }
-            gmMapView1.CalibrationMode(_currentMode == Mode.Calibrate);
-            barCheckItemCalibrate.Checked = _currentMode == Mode.Calibrate;
+            // Also raised when GmMapViewOnToolChange syncs the button; then there is nothing to do.
+            if (barCheckItemCalibrate.Checked == (_currentMode == Mode.Calibrate)) return;
+            gmMapView1.CalibrationMode(barCheckItemCalibrate.Checked);
         }
+
+        private void barButtonItemOpen_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
+        {
+            using var dlg = new System.Windows.Forms.OpenFileDialog
+            {
+                Title = "Open map",
+                Filter = "Maps|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.json|All files|*.*"
+            };
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+                gmMapView1.OpenMap(dlg.FileName);
+        }
+
+        private void barButtonItemUndo_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e) =>
+            gmMapView1.Map.Undo();
+
+        private void barButtonItemRedo_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e) =>
+            gmMapView1.Map.Redo();
 
         private void barButtonItemSave_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
@@ -400,10 +431,10 @@ namespace ScreenMap
 
         private void barButtonItemRevealAll_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
-            // Players see the result at once and earlier strokes are dropped, so guard against a misclick.
+            // Players see the result at once, so guard against a misclick even though it can be undone.
             var answer = MessageBox.Show(this,
-                "Show the whole map to the players?\n\nThis replaces the areas you painted and cannot be undone. " +
-                "You can still hide areas afterwards with Shift + left button.",
+                "Show the whole map to the players?\n\nThey will see it at once. " +
+                "Undo brings back the areas you painted.",
                 "Reveal all", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
             if (answer != DialogResult.OK) return;
 
@@ -461,19 +492,9 @@ namespace ScreenMap
 
         private void barCheckItemMarks_CheckedChanged(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
-            if (_currentMode == Mode.Normal)
-                _currentMode = Mode.Mark;
-            else if (_currentMode == Mode.Mark)
-                _currentMode = Mode.Normal;
-            else
-            {
-                barCheckItemMarks.Checked = false;
-                return;
-            }
-
-            gmMapView1.MarkingMode(_currentMode == Mode.Mark);
-            barCheckItemMarks.Checked = _currentMode == Mode.Mark;
-
+            // Also raised when GmMapViewOnToolChange syncs the button; then there is nothing to do.
+            if (barCheckItemMarks.Checked == (_currentMode == Mode.Mark)) return;
+            gmMapView1.MarkingMode(barCheckItemMarks.Checked);
         }
     }
 }

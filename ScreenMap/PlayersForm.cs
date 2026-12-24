@@ -40,6 +40,16 @@ namespace ScreenMap
             }
         }
 
+        // The rest of the app keeps using this window, so closing it only hides it.
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (e.Cancel || e.CloseReason != CloseReason.UserClosing) return;
+            e.Cancel = true;
+            ExitFullscreen();
+            Hide();
+        }
+
         /// <summary>Covers the given screen area, taskbar included.</summary>
         public void ShowFullscreen(Rectangle screenBounds)
         {

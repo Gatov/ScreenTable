@@ -38,6 +38,7 @@ public partial class PlayersMapView : UserControl
         _map.OnRectUpdated += SafeUpdate;
 
         DoubleBuffered = true;
+        UpdateVisibleArea();
     }
 
     private void SafeUpdate(RectangleF rc)

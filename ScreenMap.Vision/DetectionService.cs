@@ -438,9 +438,8 @@ public sealed class DetectionService : IDisposable
                     PublishCrops(crops);                 // Mats for the preview window
                     cropBmps = BuildCropBitmaps(crops);  // Bitmaps for the map overlay
                 }
-                // drawn/detected: the tracked minis, over raw blobs past the diff threshold.
                 _store.Update(translated, cropBmps, DetectionStatus.Ok,
-                    $"ok ({translated.Length}/{_detector.LastContourCount}){DiagString()}");
+                    translated.Length == 1 ? "1 mini found" : $"{translated.Length} minis found");
                 break;
             case DetectStatus.NoMarkers:
                 _store.SetStatus(DetectionStatus.NoMarkers, "no markers");
@@ -449,23 +448,6 @@ public sealed class DetectionService : IDisposable
                 _store.SetStatus(DetectionStatus.Error, "empty frame");
                 break;
         }
-    }
-
-    // TEMP DIAGNOSTIC: " ppc=NN raw=[Rpx=C.Cc,...]" — raw blob radius (px) and its size in cells
-    // (raw / ppc) for the last detection, so an over-measured token shows up in the status bar.
-    private string DiagString()
-    {
-        float ppc = _detector.PixelsPerCell;
-        var raw = _detector.LastRawRadii;
-        if (ppc <= 0 || raw.Length == 0) return ppc > 0 ? $" ppc={ppc:0}" : "";
-        var sb = new System.Text.StringBuilder($" ppc={ppc:0} raw=[");
-        for (int i = 0; i < raw.Length; i++)
-        {
-            if (i > 0) sb.Append(',');
-            sb.Append($"{raw[i]:0}px={raw[i] / ppc:0.0}c");
-        }
-        sb.Append(']');
-        return sb.ToString();
     }
 
     private static FigurineDetection[] TranslateToUnscaled(FigurineDetection[] dets, RectangleF view, Size size)

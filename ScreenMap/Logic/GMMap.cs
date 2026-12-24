@@ -27,7 +27,11 @@ public class GmMap : IDisposable
     private bool _showGrid = true;
     private string _jsonFile;
     private bool _loading;
+    private readonly EditHistory _edits = new();
+    private FogEdit _stroke; // the edit that the current mouse stroke adds to
+    private bool _strokeOpen;
     private readonly Color _gridColor = Color.FromArgb(128, Color.Yellow);
+    private readonly Color _gmFog = Color.FromArgb(200, Color.Gray);
     private const float MaxWidth = 4096;
     private const float MaxHeight = 3000;
     public event Action<MapMessage> OnMessage;
@@ -49,6 +53,12 @@ public class GmMap : IDisposable
 
     /// <summary>Raised after every edit that belongs in the JSON file.</summary>
     public event Action Changed;
+
+    public bool CanUndo => _edits.CanUndo;
+    public bool CanRedo => _edits.CanRedo;
+
+    /// <summary>Raised when CanUndo or CanRedo may have changed.</summary>
+    public event Action UndoChanged;
 
     /// <summary>Opens an image or its JSON file. If that fails, the current map stays as it was.</summary>
     public void LoadMap(string filename)
@@ -77,13 +87,12 @@ public class GmMap : IDisposable
             //_scaledImage = new Bitmap(newMap, (int)Math.Ceiling(newMap.Width*_scale), (int)Math.Ceiling(newMap.Height*_scale));
             _scaledImage = _originalImage;
             UpdateInfo();
+            if (_mapInfo.Center == MapInfo.UnsetCenter)
+                _mapInfo.Center = new Point(newMap.Width / 2, newMap.Height / 2);
+            CenterAt(_mapInfo.Center);
             InitializeGmOverlay(newMap);
-            if (_mapInfo.History?.Any() == true)
-            {
-                var old = _mapInfo.History;
-                _mapInfo.History = new List<Operation>();
-                ReplayHistory(old);
-            }
+            _mapInfo.History ??= new List<Operation>();
+            RestoreFog(MapBounds);
             foreach (var m in _mapInfo.Marks)
                 OnMessage?.Invoke(new MarkAtMessage(m.AsPoint, m.Radius, m.ArgbColor, m.Id));
             _nextMarkId = _mapInfo.Marks.Count > 0 ? _mapInfo.Marks.Max(m => m.Id) : 0;
@@ -93,7 +102,10 @@ public class GmMap : IDisposable
             _loading = false;
         }
         IsDirty = false;
+        _edits.Clear();
+        EndStroke();
         Loaded?.Invoke();
+        UndoChanged?.Invoke();
     }
 
     private static Image OpenImage(string filename)
@@ -115,22 +127,31 @@ public class GmMap : IDisposable
         Changed?.Invoke();
     }
 
-    private void ReplayHistory(List<Operation> mapInfoHistory)
+    private Rectangle MapBounds => new(Point.Empty, _scaledImage.Size);
+
+    // Redraws the fog inside the area from the recorded strokes, here and for the players.
+    private void RestoreFog(RectangleF changed)
     {
-        foreach (var op in mapInfoHistory)
+        var area = Rectangle.Truncate(changed);
+        area.Inflate(2, 2); // whole pixels, with room for soft edges
+        area.Intersect(MapBounds);
+        if (area.IsEmpty) return;
+
+        var strokes = _mapInfo.History
+            .Where(op => op.Type == OperationType.RevealAll || op.Bounds.IntersectsWith(area)).ToList();
+        using (Graphics g = Graphics.FromImage(_scaledGmOverlay))
         {
-            switch (op.Type)
+            g.SetClip(area);
+            g.Clear(_gmFog); // only inside the clip
+            foreach (var op in strokes)
             {
-                case OperationType.RevealAt: RevealAt(new PointF(op.X, op.Y), op.Value, true);
-                    break;
-                case OperationType.Hide: RevealAt(new PointF(op.X, op.Y), op.Value, false);
-                    break;
-                case OperationType.RevealAll: RevealAll();
-                    break;
+                if (op.Type == OperationType.RevealAll) g.Clear(Color.Transparent);
+                else DrawStroke(g, op.Bounds, op.Type == OperationType.RevealAt);
             }
         }
+        OnMessage?.Invoke(new RestoreFogMessage(area, strokes));
+        OnRectUpdated?.Invoke(area);
     }
-
 
     private static MapInfo LoadMapInfo(string fileDrop)
     {
@@ -161,8 +182,7 @@ public class GmMap : IDisposable
     {
         _scaledGmOverlay = new Bitmap( (int)Math.Ceiling(newMap.Width*_scale), (int)Math.Ceiling(newMap.Height*_scale),PixelFormat.Format32bppArgb);
         using Graphics g = Graphics.FromImage(_scaledGmOverlay);
-        using var brush = new SolidBrush(Color.FromArgb(200, Color.Gray));
-        g.FillRectangle(brush, 0, 0, _scaledGmOverlay.Width, _scaledGmOverlay.Height);
+        g.Clear(_gmFog);
     }
 
 
@@ -180,25 +200,86 @@ public class GmMap : IDisposable
     {
         var rect = new RectangleF(unscaledPoint.X - brushSize / 2f, unscaledPoint.Y - brushSize / 2f, brushSize, brushSize);
         using (Graphics g = Graphics.FromImage(_scaledGmOverlay))
-        {
-            g.ScaleTransform(_scale, _scale);
-            g.CompositingMode = CompositingMode.SourceCopy;
-            //g.ScaleTransform(1/_currentGmZoom, 1/_currentGmZoom);
-            // create a radial brush with alpha increasing towards the center
-            var alpha = reveal ? 0 : 200;
-            using (var brush = new SolidBrush(Color.FromArgb(alpha, Color.Gray)))
-            {
-                //set anti-aliasing
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.FillEllipse(brush, rect);
-            }
-        }
-        _mapInfo.History.Add(new Operation(){X = unscaledPoint.X, Y = unscaledPoint.Y, 
-            Type = reveal?OperationType.RevealAt:OperationType.Hide, Value = (int)brushSize});
+            DrawStroke(g, rect, reveal);
+        var op = new Operation(){X = unscaledPoint.X, Y = unscaledPoint.Y, 
+            Type = reveal?OperationType.RevealAt:OperationType.Hide, Value = (int)brushSize};
+        _mapInfo.History.Add(op);
         OnMessage?.Invoke(new RevealAtMessage(unscaledPoint, brushSize, reveal));
         
         OnRectUpdated?.Invoke(rect);
+        if (_stroke != null)
+            _stroke.Added.Add(op);
+        else
+        {
+            var edit = new FogEdit(null, new List<Operation> { op });
+            if (_strokeOpen) _stroke = edit;
+            Record(edit);
+        }
         MarkDirty();
+    }
+
+    private void DrawStroke(Graphics g, RectangleF rect, bool reveal)
+    {
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var brush = new SolidBrush(reveal ? Color.FromArgb(0, _gmFog) : _gmFog);
+        g.FillEllipse(brush, rect);
+    }
+
+    /// <summary>Everything revealed or hidden until EndStroke is undone in one step.</summary>
+    public void BeginStroke()
+    {
+        _strokeOpen = true;
+        _stroke = null;
+    }
+
+    public void EndStroke()
+    {
+        _strokeOpen = false;
+        _stroke = null;
+    }
+
+    private void Record(MapEdit edit)
+    {
+        _edits.Add(edit);
+        UndoChanged?.Invoke();
+    }
+
+    public void Undo() => Step(_edits.Undo(), undo: true);
+    public void Redo() => Step(_edits.Redo(), undo: false);
+
+    private void Step(MapEdit edit, bool undo)
+    {
+        if (edit == null) return;
+        _stroke = null; // painting on after an undo starts a new step
+        switch (edit)
+        {
+            case FogEdit fog:
+                var history = _mapInfo.History;
+                if (undo)
+                {
+                    history.RemoveRange(history.Count - fog.Added.Count, fog.Added.Count);
+                    if (fog.Replaced != null) history.AddRange(fog.Replaced);
+                }
+                else
+                {
+                    if (fog.Replaced != null) history.Clear();
+                    history.AddRange(fog.Added);
+                }
+                RestoreFog(fog.Replaced != null
+                    ? MapBounds
+                    : fog.Added.Select(op => op.Bounds).Aggregate(RectangleF.Union));
+                break;
+            case MarkEdit mark:
+                if (mark.Added != undo) AddMark(mark.Mark);
+                else RemoveMark(mark.Mark);
+                break;
+            case GridEdit grid:
+                ApplyGrid(undo ? grid.Before : grid.After);
+                break;
+        }
+        MarkDirty();
+        UndoChanged?.Invoke();
     }
 
     /// <summary>Removes all fog. Areas can still be hidden again afterwards.</summary>
@@ -207,24 +288,41 @@ public class GmMap : IDisposable
         if (_scaledGmOverlay == null) return; // no map loaded
         using (Graphics g = Graphics.FromImage(_scaledGmOverlay))
             g.Clear(Color.Transparent);
-        // Everything painted before this point no longer matters.
+        // Everything painted before this point no longer matters, except to undo.
+        var op = new Operation { Type = OperationType.RevealAll };
+        var edit = new FogEdit(_mapInfo.History.ToList(), new List<Operation> { op });
         _mapInfo.History.Clear();
-        _mapInfo.History.Add(new Operation { Type = OperationType.RevealAll });
+        _mapInfo.History.Add(op);
         OnMessage?.Invoke(new RevealAllMessage());
         OnRectUpdated?.Invoke(RectangleF.Empty);
+        EndStroke();
+        Record(edit);
         MarkDirty();
     }
 
     public void MarkAt(PointF unscaledPoint, float brushSize, int argbColor)
     {
-        var rect = new RectangleF(unscaledPoint.X - brushSize / 2f, unscaledPoint.Y - brushSize / 2f, brushSize, brushSize);
-        var markId = ++_nextMarkId;
-        _mapInfo.Marks.Add(new Mark{X = unscaledPoint.X, Y = unscaledPoint.Y,
-            ArgbColor = argbColor, Radius = (int)brushSize, Id = markId});
-        OnMessage?.Invoke(new MarkAtMessage(unscaledPoint, (int)brushSize, argbColor, markId));
-        OnRectUpdated?.Invoke(rect);
+        var mark = new Mark{X = unscaledPoint.X, Y = unscaledPoint.Y,
+            ArgbColor = argbColor, Radius = (int)brushSize, Id = ++_nextMarkId};
+        AddMark(mark);
+        Record(new MarkEdit(mark, Added: true));
         MarkDirty();
     }
+
+    private void AddMark(Mark mark)
+    {
+        _mapInfo.Marks.Add(mark);
+        OnMessage?.Invoke(new MarkAtMessage(mark.AsPoint, mark.Radius, mark.ArgbColor, mark.Id));
+        OnRectUpdated?.Invoke(mark.AsPoint.RectByCenter(mark.Radius));
+    }
+
+    private void RemoveMark(Mark mark)
+    {
+        _mapInfo.Marks.Remove(mark);
+        OnMessage?.Invoke(new MarkAtMessage(mark.AsPoint, 0, mark.ArgbColor, mark.Id)); // remove it
+        OnRectUpdated?.Invoke(RectangleF.Empty);
+    }
+
     public void RemoveMarkAt(PointF unscaledPos)
     {
         for(int i = _mapInfo.Marks.Count-1; i>=0; i-- )
@@ -232,9 +330,8 @@ public class GmMap : IDisposable
             var m = _mapInfo.Marks[i];
             if (unscaledPos.Distance(m.AsPoint) < m.Radius/2f)
             {
-                _mapInfo.Marks.RemoveAt(i);
-                OnMessage?.Invoke(new MarkAtMessage(m.AsPoint, 0, m.ArgbColor, m.Id)); // remove it
-                OnRectUpdated?.Invoke(RectangleF.Empty);
+                RemoveMark(m);
+                Record(new MarkEdit(m, Added: false));
                 MarkDirty();
                 return;
             }
@@ -284,6 +381,22 @@ public class GmMap : IDisposable
         OnMessage?.Invoke(new ZoomInMessage() { Ticks = ticks });
     }
 
+    public void SetGrid(int offsetX, int offsetY, float cellSize)
+    {
+        var before = new GridPosition(_mapInfo.OffsetX, _mapInfo.OffsetY, _mapInfo.CellSize);
+        var after = new GridPosition(offsetX, offsetY, cellSize);
+        if (after == before) return;
+        ApplyGrid(after);
+        Record(new GridEdit(before, after));
+    }
+
+    private void ApplyGrid(GridPosition grid)
+    {
+        (_mapInfo.OffsetX, _mapInfo.OffsetY, _mapInfo.CellSize) = (grid.OffsetX, grid.OffsetY, grid.CellSize);
+        UpdateInfo();
+        OnRectUpdated?.Invoke(RectangleF.Empty);
+    }
+
     public void UpdateInfo()
     {
         OnMessage?.Invoke(new GridDataMessage(_mapInfo.OffsetX, _mapInfo.OffsetY, _mapInfo.CellSize));
@@ -291,8 +404,11 @@ public class GmMap : IDisposable
         MarkDirty();
     }
 
+    /// <summary>Moves the players' view; the map opens there next time.</summary>
     public void CenterAt(PointF unscaledPos)
     {
+        if (_mapInfo == null) return;
+        _mapInfo.Center = Point.Round(unscaledPos);
         OnMessage?.Invoke(new CenterAtMessage(){Location = unscaledPos});
         MarkDirty();
     }

@@ -102,10 +102,8 @@ public class ToolCalibrate : ITool, IKeyTool
     {
         if (_calibrationCellSize > 0)
         {
-            _mapInfo.OffsetX = (int)(_calibrationStart.X % _calibrationCellSize);
-            _mapInfo.OffsetY = (int)(_calibrationStart.Y % _calibrationCellSize);
-            _mapInfo.CellSize = _calibrationCellSize;
-            _map.UpdateInfo();
+            _map.SetGrid((int)(_calibrationStart.X % _calibrationCellSize),
+                (int)(_calibrationStart.Y % _calibrationCellSize), _calibrationCellSize);
         }
     }
 

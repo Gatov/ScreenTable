@@ -34,14 +34,13 @@ public class DefaultTool : ITool
     }
     public virtual void OnMouseDown(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
     {
-        if(buttons == MouseButtons.Left)
-            RevealAt(unscaledPos, modifiers);
-        else if(buttons == MouseButtons.Middle && modifiers == Keys.None)
+        if (buttons == MouseButtons.Left)
         {
-            _mapInfo.Center = Point.Round(unscaledPos);
-            //RequiresRepaint?.Invoke(RectangleF.Empty);
-            _gmMap.CenterAt(unscaledPos);
+            _gmMap.BeginStroke();
+            RevealAt(unscaledPos, modifiers);
         }
+        else if(buttons == MouseButtons.Middle && modifiers == Keys.None)
+            _gmMap.CenterAt(unscaledPos);
     }
 
     private void RevealAt(PointF unscaledPos, Keys modififiers)
@@ -60,8 +59,10 @@ public class DefaultTool : ITool
 
     public virtual void OnMouseUp(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
     {
-        if(buttons == MouseButtons.Left && unscaledPos!= _previousReveal)
+        if (buttons != MouseButtons.Left) return;
+        if (unscaledPos != _previousReveal)
             RevealAt(unscaledPos, modifiers);
+        _gmMap.EndStroke();
     }
 
     public virtual void OnMouseMove(PointF unscaledPos, MouseButtons buttons, Keys modifiers)

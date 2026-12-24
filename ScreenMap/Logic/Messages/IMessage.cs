@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Drawing;
 
 namespace ScreenMap.Logic.Messages;
@@ -22,6 +23,19 @@ public class RevealAtMessage : MapMessage
 
 public class RevealAllMessage : MapMessage
 {
+}
+
+/// <summary>Redraw the fog inside the area from scratch, using these strokes in order.</summary>
+public class RestoreFogMessage : MapMessage
+{
+    public RestoreFogMessage(Rectangle area, IReadOnlyList<Operation> strokes)
+    {
+        Area = area;
+        Strokes = strokes;
+    }
+
+    public Rectangle Area { get; }
+    public IReadOnlyList<Operation> Strokes { get; }
 }
 
 public class MarkAtMessage : MapMessage

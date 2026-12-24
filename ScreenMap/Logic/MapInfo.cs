@@ -7,6 +7,9 @@ namespace ScreenMap.Logic;
 [DataContract]
 public class MapInfo
 {
+    /// <summary>The center stored for maps that were never centered by the GM.</summary>
+    public static readonly Point UnsetCenter = new(100, 100);
+
     [DataMember]
     public int OffsetX = 5;
     [DataMember]
@@ -17,7 +20,7 @@ public class MapInfo
     public string FileName = null;
 
     [DataMember]
-    public Point Center { get; set; } = new(100, 100);
+    public Point Center { get; set; } = UnsetCenter;
     [DataMember]
     public List<Operation> History { get; set; } = new();
 
@@ -36,6 +39,9 @@ public class Operation
     public OperationType Type;
     [DataMember]
     public int Value;
+
+    /// <summary>The square a brush stroke is drawn in. Meaningless for RevealAll.</summary>
+    public RectangleF Bounds => new PointF(X, Y).RectByCenter(Value);
 }
 
 public enum OperationType
