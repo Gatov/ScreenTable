@@ -69,9 +69,9 @@ public class CenterAtMessage : MapMessage
     public PointF Location { get; set; }
 }
 
-public class ZoomInMessage : MapMessage
+public class ZoomMessage : MapMessage
 {
-    public int Ticks { get; set; }
+    public float Zoom { get; set; }
 }
 
 public class GridDataMessage : MapMessage

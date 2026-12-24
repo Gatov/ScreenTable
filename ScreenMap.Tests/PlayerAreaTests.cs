@@ -100,6 +100,39 @@ public class PlayerAreaTests
     }
 
     [Test]
+    public void SavedMap_OpensWithTheZoomThePlayersHad()
+    {
+        var file = CreateMap("map");
+        RectangleF zoomed;
+        using (var table = new MapTable(file))
+        {
+            zoomed = WatchArea(table, () => table.Gm.ZoomStep(5));
+            Assert.That(table.Gm.IsDirty, Is.True, "the zoom is saved with the map");
+            table.Gm.SaveMapInfo();
+        }
+
+        using var reopened = new MapTable(CreateMap("other"));
+        var area = WatchArea(reopened, () => reopened.Gm.LoadMap(file));
+        Assert.That(area, Is.EqualTo(zoomed));
+
+        area = WatchArea(reopened, () => reopened.Gm.LoadMap(CreateMap("third")));
+        Assert.That(area.Width, Is.EqualTo(zoomed.Width * 1.5f).Within(0.01f), "a map without a zoom opens at 100%");
+    }
+
+    [TestCase("{\"FileName\":\"map.png\"}")]
+    [TestCase("{\"FileName\":\"map.png\",\"Center\":\"100, 100\"}", Description = "saved by an older version")]
+    public void MapFileWithoutAPlayerView_OpensInTheMiddleAtFullZoom(string json)
+    {
+        var file = CreateMap("map");
+        File.WriteAllText(Path.Combine(_dir, "map.json"), json);
+        using var table = new MapTable(CreateMap("other", 1000, 600));
+
+        var area = WatchArea(table, () => table.Gm.LoadMap(file));
+
+        Assert.That(area, Is.EqualTo(new RectangleF(0, 0, 400, 400)));
+    }
+
+    [Test]
     public void ResizingThePlayerWindow_UpdatesTheArea()
     {
         using var table = new MapTable(CreateMap("map"));

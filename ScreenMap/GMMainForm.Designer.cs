@@ -142,7 +142,7 @@ namespace ScreenMap
             barCheckItemMarks.Caption = "Marks";
             barCheckItemMarks.Id = 5;
             barCheckItemMarks.Name = "barCheckItemMarks";
-            toolTipTitleItem3.Text = "Marking tool";
+            toolTipTitleItem3.Text = "Marking tool (M)";
             toolTipItem3.Text = "Mouse Wheel - cycle through colors\r\nL-Button - Set marker (brush size)\r\nCtrl-L-Button - Clear marker";
             superToolTip3.Items.Add(toolTipTitleItem3);
             superToolTip3.Items.Add(toolTipItem3);
@@ -266,7 +266,7 @@ namespace ScreenMap
             barListItemBrushes.Id = 3;
             barListItemBrushes.Name = "barListItemBrushes";
             barListItemBrushes.Strings.AddRange(new object[] { "0.5", "1", "2", "3", "4", "5", "8", "12" });
-            toolTipTitleItem4.Text = "Brush Size";
+            toolTipTitleItem4.Text = "Brush Size ([ and ])";
             toolTipItem4.Text = "Brush size in cells";
             superToolTip4.Items.Add(toolTipTitleItem4);
             superToolTip4.Items.Add(toolTipItem4);

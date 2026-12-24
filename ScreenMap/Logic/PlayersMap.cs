@@ -375,9 +375,9 @@ public class PlayersMap : IDisposable
         PublishViewArea();
     }
 
-    public void UpdateZoom(ZoomInMessage zoomMessage)
+    public void UpdateZoom(ZoomMessage zoomMessage)
     {
-        _zoomFactor = Math.Max(0.2f, Math.Min(5, _zoomFactor + zoomMessage.Ticks/10F)); // 10%
+        _zoomFactor = zoomMessage.Zoom;
         NotifyUpdate();
         PublishViewArea();
     }

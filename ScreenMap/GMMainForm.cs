@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
@@ -122,12 +123,12 @@ namespace ScreenMap
             ToolbarIcons.Apply(barCheckItemCalibrate, "calibrate-grid");
             ToolbarIcons.Apply(barCheckItemMarks, "marks");
             ToolbarIcons.Apply(barListItemBrushes, "brush");
-            ToolbarIcons.Apply(barCheckItemGrid, "grid", "Grid",
+            ToolbarIcons.Apply(barCheckItemGrid, "grid", "Grid (G)",
                 "Show or hide the grid on the map");
             ToolbarIcons.Apply(barButtonItemRevealAll, "reveal-all", "Reveal all",
                 "Show the whole map to the players");
             ToolbarIcons.Apply(barButtonItemShare, "share", "Share",
-                "Create a web link to the player view\nand copy it to the clipboard");
+                "Create a web link to the player view\nand copy it to the clipboard\nClick again to stop sharing");
             ToolbarIcons.Apply(barCheckItemPlayerWindow, "player-window", "Player window",
                 "Show or hide the window with the player view");
             ToolbarIcons.Apply(barCheckItemSecondScreen, "second-screen", "Second screen",
@@ -166,6 +167,31 @@ namespace ScreenMap
         {
             barButtonItemUndo.Enabled = gmMapView1.Map.CanUndo;
             barButtonItemRedo.Enabled = gmMapView1.Map.CanRedo;
+        }
+
+        // Plain keys cannot be toolbar shortcuts: those would also fire while the Minis box is edited.
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (barManager1.ActiveEditor == null && RunShortcut(keyData)) return true;
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private bool RunShortcut(Keys keyData)
+        {
+            switch (keyData)
+            {
+                case Keys.G: return Click(barCheckItemGrid);
+                case Keys.M: return Click(barCheckItemMarks);
+                case Keys.OemOpenBrackets: return StepBrush(-1);
+                case Keys.OemCloseBrackets: return StepBrush(1);
+                default: return false;
+            }
+
+            static bool Click(BarItem item)
+            {
+                if (item.Enabled) item.PerformClick();
+                return true;
+            }
         }
 
         private Rectangle? FindPlayerScreen() =>
@@ -436,9 +462,22 @@ namespace ScreenMap
 
         private void barListItemBrushes_ListItemClick(object sender, DevExpress.XtraBars.ListItemClickEventArgs e)
         {
-            var str = barListItemBrushes.Strings[e.Index];
-            gmMapView1.SetBrushSize(float.Parse(str));
+            SetBrush(e.Index);
+        }
+
+        private void SetBrush(int index)
+        {
+            var str = barListItemBrushes.Strings[index];
+            gmMapView1.SetBrushSize(float.Parse(str, CultureInfo.InvariantCulture));
             barListItemBrushes.Caption = str;
+        }
+
+        private bool StepBrush(int step)
+        {
+            int index = barListItemBrushes.Strings.IndexOf(barListItemBrushes.Caption) + step;
+            if (barListItemBrushes.Enabled && index >= 0 && index < barListItemBrushes.Strings.Count)
+                SetBrush(index);
+            return true;
         }
 
         private void barButtonItemRevealAll_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
@@ -471,9 +510,15 @@ namespace ScreenMap
             if (_tunnel != null && _tunnel.IsRunning)
             {
                 Clipboard.SetText(_tunnel.Url);
-                MessageBox.Show(
-                    $"Cloudflare tunnel is already running.\n\n{_tunnel.Url}\n\n(copied to clipboard)",
-                    "Share", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                var answer = MessageBox.Show(this,
+                    $"The player view is shared at:\n\n{_tunnel.Url}\n\n(copied to clipboard)\n\nStop sharing?",
+                    "Share", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                if (answer == DialogResult.Yes)
+                {
+                    _tunnel.Dispose();
+                    _tunnel = null;
+                    barButtonItemShare.Caption = "Share";
+                }
                 return;
             }
 

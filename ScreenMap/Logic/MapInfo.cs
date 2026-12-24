@@ -22,6 +22,8 @@ public class MapInfo
     [DataMember]
     public Point Center { get; set; } = UnsetCenter;
     [DataMember]
+    public float PlayerZoom { get; set; } = 1;
+    [DataMember]
     public List<Operation> History { get; set; } = new();
 
     [DataMember]

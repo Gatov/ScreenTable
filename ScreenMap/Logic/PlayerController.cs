@@ -133,7 +133,7 @@ public class PlayerController
             case GridVisibilityMessage gridVis:
                 _playersMap.SetGridVisible(gridVis.ShowGrid);
                 break;
-            case  ZoomInMessage zoomMessage:
+            case ZoomMessage zoomMessage:
                 _playersMap.UpdateZoom(zoomMessage);
                 break;
 

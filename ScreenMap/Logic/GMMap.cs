@@ -90,6 +90,7 @@ public class GmMap : IDisposable
             if (_mapInfo.Center == MapInfo.UnsetCenter)
                 _mapInfo.Center = new Point(newMap.Width / 2, newMap.Height / 2);
             CenterAt(_mapInfo.Center);
+            OnMessage?.Invoke(new ZoomMessage { Zoom = _mapInfo.PlayerZoom });
             InitializeGmOverlay(newMap);
             _mapInfo.History ??= new List<Operation>();
             RestoreFog(MapBounds);
@@ -376,9 +377,13 @@ public class GmMap : IDisposable
         OnRectUpdated?.Invoke(RectangleF.Empty);
     }
 
+    /// <summary>Zooms the players' view; the map opens with that zoom next time.</summary>
     public void ZoomStep(int ticks)
     {
-        OnMessage?.Invoke(new ZoomInMessage() { Ticks = ticks });
+        if (_mapInfo == null) return;
+        _mapInfo.PlayerZoom = Math.Max(0.2f, Math.Min(5, _mapInfo.PlayerZoom + ticks / 10F)); // 10%
+        OnMessage?.Invoke(new ZoomMessage { Zoom = _mapInfo.PlayerZoom });
+        MarkDirty();
     }
 
     public void SetGrid(int offsetX, int offsetY, float cellSize)
