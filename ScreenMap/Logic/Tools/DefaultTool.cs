@@ -147,7 +147,7 @@ public class DefaultTool : ITool
 
     public event Action<RectangleF> RequiresRepaint;
     public bool DrawFog => true;
-    public virtual string Hint => "LMB to reveal, Shift-MLB to hide, MWheel to zoom";
+    public virtual string Hint => "LMB to reveal, Shift-LMB to hide, MWheel to zoom, Alt-drag to move the map";
 
     public void SetBrushSize(float sizeInCells)
     {

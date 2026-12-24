@@ -17,6 +17,7 @@
   - Manipulating the grid (calibration).
   - Revealing/hiding the Fog of War using brushes (`FogUtil.cs`).
   - Adding points of interest/markers (`MarkingTool.cs`).
+  - Moving the GM's own view: hold Alt and drag, with any tool (`GMMapView.cs`).
   - Configuring camera integration and web sharing.
 - **`PlayersForm.cs`**: The secondary window intended to be displayed on the screen facing the players. It is remotely controlled by the GM view. Closing it only hides it; the "Player window" button brings it back.
 

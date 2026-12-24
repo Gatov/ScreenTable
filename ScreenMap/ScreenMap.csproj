@@ -39,6 +39,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\Icons\*.svg" />
+    <EmbeddedResource Include="Resources\Cursors\*.cur" />
   </ItemGroup>
 
   <ItemGroup>

@@ -140,7 +140,7 @@ public class ToolCalibrate : ITool, IKeyTool
         graphics.DrawLine(cross, 0, _calibrationCurrent.Y, width, _calibrationCurrent.Y);
 
     }
-    public string Hint => "Drag a square over several grid cells, then Wheel to change the number of cells. Shift-Wheel or arrow keys to fine tune.";
+    public string Hint => "Drag a square over several grid cells, then Wheel to change the number of cells. Shift-Wheel or arrow keys to fine tune. Alt-drag to move the map.";
 
     public void Dispose()
     {

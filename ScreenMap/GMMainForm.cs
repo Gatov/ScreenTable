@@ -88,11 +88,23 @@ namespace ScreenMap
                 _tunnel?.Dispose();
             };
 
+            KeyPreview = true; // Alt must reach the map view wherever the focus is
+            KeyDown += (_, _) => gmMapView1.UpdatePanMode();
+            KeyUp += (_, _) => gmMapView1.UpdatePanMode();
+
             InitializeDetectionService();
             // Seed the spin without firing EditValueChanged (which would Save + re-Apply on every launch).
             barEditItemMinis.EditValueChanged -= barEditItemMinis_EditValueChanged;
             barEditItemMinis.EditValue = _cameraSettings.ExpectedFigurines;
             barEditItemMinis.EditValueChanged += barEditItemMinis_EditValueChanged;
+        }
+
+        // Alt alone would open the window menu, which then swallows the next key. Here it moves the map.
+        protected override void WndProc(ref Message m)
+        {
+            const int wmSysCommand = 0x0112, scKeyMenu = 0xF100;
+            if (m.Msg == wmSysCommand && ((int)m.WParam & 0xFFF0) == scKeyMenu && m.LParam == IntPtr.Zero) return;
+            base.WndProc(ref m);
         }
 
         // Every toolbar item gets an icon, its caption and a tooltip, so they all look and read alike.

@@ -1,4 +1,5 @@
 Icons in this folder are based on Lucide (https://lucide.dev), recoloured in two tones.
+The cursors in ../Cursors are based on Lucide too.
 calibrate-grid.svg is original to this project.
 
 ISC License

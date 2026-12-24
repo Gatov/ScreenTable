@@ -26,6 +26,15 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     private MarkingTool _markingTool;
 
     private ITool _currentTool = null;
+
+    // Alt + left button drags the map, whatever the tool.
+    private static readonly Cursor HandCursor = LoadCursor("hand");
+    private static readonly Cursor GrabCursor = LoadCursor("grab");
+    private bool _panReady; // Alt is held over an open map
+    private bool _panning;
+    private Point _panStartMouse; // on the screen, because the control itself moves
+    private Point _panStartScroll;
+
     public event Action<ITool> ToolChange;
 
     private DetectionStore _detectionStore;
@@ -85,6 +94,51 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
                 keyPressTool.OnKeyDown(e);
     }
 
+    private static Cursor LoadCursor(string name)
+    {
+        using var stream = typeof(GmMapView).Assembly.GetManifestResourceStream($"ScreenMap.Resources.Cursors.{name}.cur");
+        return new Cursor(stream!);
+    }
+
+    /// <summary>Shows the hand while Alt is held. Call when Alt is pressed or released.</summary>
+    public void UpdatePanMode()
+    {
+        // A stroke that is already being painted is not interrupted.
+        bool ready = _currentTool != null && ModifierKeys.HasFlag(Keys.Alt) && (_panReady || MouseButtons == MouseButtons.None);
+        if (ready != _panReady)
+        {
+            _panReady = ready;
+            Invalidate(); // the brush is hidden meanwhile
+        }
+        Cursor = _panning ? GrabCursor : _panReady ? HandCursor : null;
+    }
+
+    private void StartPan()
+    {
+        if (Parent is not ScrollableContainer container) return;
+        _panning = true;
+        _panStartMouse = MousePosition;
+        _panStartScroll = container.AutoScrollPosition; // negative
+        UpdatePanMode();
+    }
+
+    private void Pan()
+    {
+        if (Parent is not ScrollableContainer container) return;
+        var mouse = MousePosition;
+        container.AutoScrollPosition = new Point(
+            _panStartMouse.X - mouse.X - _panStartScroll.X,
+            _panStartMouse.Y - mouse.Y - _panStartScroll.Y);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!_panning || Capture) return;
+        _panning = false;
+        UpdatePanMode();
+    }
+
     private void OnMouseWheel(object sender, MouseEventArgs e)
     {
         if(_map == null) return;
@@ -98,6 +152,11 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     private void OnMouseUp(object sender, MouseEventArgs e)
     {
         if(_map == null) return;
+        if (_panning)
+        {
+            if (e.Button == MouseButtons.Left) Capture = false; // ends the pan
+            return;
+        }
         var unscaledPoint = TranslateToUnscaledPoint(e.Location);
         if (_currentTool != null)
         {
@@ -109,6 +168,12 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
         if(_map == null) return;
+        if (_panning)
+        {
+            Pan();
+            return;
+        }
+        UpdatePanMode(); // Alt may have changed while another window was active
         var unscaledPoint = TranslateToUnscaledPoint(e.Location);
         if (_currentTool != null)
         {
@@ -145,7 +210,7 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         //TODO: g.DrawRectangle(Pens.Aquamarine, Rectangle.Ceiling(_playerView.GetViewAreaInOriginal()));
         sw.Stop();
         System.Diagnostics.Debug.WriteLine($"GMControl.Paint: {sw.Elapsed} - {unscaledRect}");
-        if (_currentTool != null)
+        if (_currentTool != null && !(_panReady && _currentTool is DefaultTool)) // the hand replaces the brush
             _currentTool.OnPaint(g.Graphics, TranslateToUnscaledPoint(PointToClient(MousePosition)));
         DrawDetectionOverlay(g.Graphics);
     }
@@ -291,7 +356,12 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     
     private void OnMouseDown(object sender, MouseEventArgs e)
     {
-        if(_map == null) return;
+        if(_map == null || _panning) return;
+        if (_panReady && e.Button == MouseButtons.Left)
+        {
+            StartPan();
+            return;
+        }
         var unscaledPoint = TranslateToUnscaledPoint(e.Location);
         if (_currentTool != null)
         {

@@ -64,5 +64,5 @@ public class MarkingTool : DefaultTool
         _lastKnownLocation = unscaledPos;
         Invalidate(_lastKnownLocation.RectByCenter(BrushSize));
     }
-    public override string Hint => "LMB to add mark, Ctrl-MLB to remove, MWheel to change color";
+    public override string Hint => "LMB to add mark, Ctrl-LMB to remove, MWheel to change color, Alt-drag to move the map";
 }
