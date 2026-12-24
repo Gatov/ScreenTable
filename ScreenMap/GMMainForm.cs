@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Threading;
 using System.Windows.Forms;
+using ScreenMap.Controls;
 using ScreenMap.Forms;
 using ScreenMap.Logic;
 using ScreenMap.Vision;
@@ -28,6 +29,7 @@ namespace ScreenMap
         public GMMainForm()
         {
             InitializeComponent();
+            InitializeToolbar();
             // Add scrollbars tho the form so user can scroll to see all controls
             PlayerController controller = new PlayerController();
             _controller = controller;
@@ -81,6 +83,35 @@ namespace ScreenMap
             barEditItemMinis.EditValueChanged -= barEditItemMinis_EditValueChanged;
             barEditItemMinis.EditValue = _cameraSettings.ExpectedFigurines;
             barEditItemMinis.EditValueChanged += barEditItemMinis_EditValueChanged;
+        }
+
+        // Every toolbar item gets an icon, its caption and a tooltip, so they all look and read alike.
+        private void InitializeToolbar()
+        {
+            ToolbarIcons.Apply(barButtonItemSave, "save");
+            ToolbarIcons.Apply(barCheckItemCalibrate, "calibrate-grid");
+            ToolbarIcons.Apply(barCheckItemMarks, "marks");
+            ToolbarIcons.Apply(barListItemBrushes, "brush");
+            ToolbarIcons.Apply(barCheckItemGrid, "grid", "Grid",
+                "Show or hide the grid on the map");
+            ToolbarIcons.Apply(barButtonItemRevealAll, "reveal-all", "Reveal all",
+                "Show the whole map to the players");
+            ToolbarIcons.Apply(barButtonItemShare, "share", "Share",
+                "Create a web link to the player view\nand copy it to the clipboard");
+            ToolbarIcons.Apply(barButtonItemCamera, "camera", "Camera settings",
+                "Choose the camera and tune figurine detection");
+            ToolbarIcons.Apply(barButtonItemPreview, "preview", "Camera preview",
+                "Show the live camera picture to aim the camera");
+            ToolbarIcons.Apply(barButtonItemAutoSensitivity, "auto-sensitivity", "Auto-sensitivity",
+                "Tune detection using one token placed on the map");
+            ToolbarIcons.Apply(barButtonItemCalibrateLens, "calibrate-lens", "Calibrate lens",
+                "Correct lens distortion using a checkerboard\nshown on the player screen");
+            ToolbarIcons.Apply(barEditItemMinis, "minis", "Minis",
+                "Number of figurines on the table\n0 - detect the number automatically");
+
+            // Wide enough to show the whole toolbar. Set here because the designer size is limited
+            // to the screen before it is scaled down.
+            ClientSize = new Size(LogicalToDeviceUnits(1090), ClientSize.Height);
         }
 
         // These act on the open map; sharing and camera setup work without one.

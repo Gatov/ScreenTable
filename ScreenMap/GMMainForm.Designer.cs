@@ -111,8 +111,6 @@ namespace ScreenMap
             // 
             barButtonItemSave.Caption = "Save";
             barButtonItemSave.Id = 2;
-            barButtonItemSave.ImageOptions.Image = (System.Drawing.Image)resources.GetObject("barButtonItemSave.ImageOptions.Image");
-            barButtonItemSave.ImageOptions.LargeImage = (System.Drawing.Image)resources.GetObject("barButtonItemSave.ImageOptions.LargeImage");
             barButtonItemSave.Name = "barButtonItemSave";
             toolTipTitleItem1.Text = "Save";
             toolTipItem1.Text = "Save current state of the map\r\nincluding revealed area and markers";
@@ -123,9 +121,8 @@ namespace ScreenMap
             // 
             // barCheckItemCalibrate
             // 
-            barCheckItemCalibrate.Caption = "Calibrate";
+            barCheckItemCalibrate.Caption = "Calibrate grid";
             barCheckItemCalibrate.Id = 1;
-            barCheckItemCalibrate.ImageOptions.Image = (System.Drawing.Image)resources.GetObject("barCheckItemCalibrate.ImageOptions.Image");
             barCheckItemCalibrate.Name = "barCheckItemCalibrate";
             toolTipTitleItem2.Text = "Calibration Tool";
             toolTipItem2.Text = "Drag a square over several grid cells\r\nMouse Wheel - change the number of cells\r\nShift-Wheel or arrow keys - fine tune";
@@ -138,8 +135,6 @@ namespace ScreenMap
             // 
             barCheckItemMarks.Caption = "Marks";
             barCheckItemMarks.Id = 5;
-            barCheckItemMarks.ImageOptions.Image = (System.Drawing.Image)resources.GetObject("barCheckItemMarks.ImageOptions.Image");
-            barCheckItemMarks.ImageOptions.LargeImage = (System.Drawing.Image)resources.GetObject("barCheckItemMarks.ImageOptions.LargeImage");
             barCheckItemMarks.Name = "barCheckItemMarks";
             toolTipTitleItem3.Text = "Marking tool";
             toolTipItem3.Text = "Mouse Wheel - cycle through colors\r\nL-Button - Set marker (brush size)\r\nCtrl-L-Button - Clear marker";
@@ -225,9 +220,7 @@ namespace ScreenMap
             // 
             barListItemBrushes.Caption = "3";
             barListItemBrushes.Id = 3;
-            barListItemBrushes.ImageOptions.Image = (System.Drawing.Image)resources.GetObject("barListItemBrushes.ImageOptions.Image");
             barListItemBrushes.Name = "barListItemBrushes";
-            barListItemBrushes.PaintStyle = DevExpress.XtraBars.BarItemPaintStyle.CaptionGlyph;
             barListItemBrushes.Strings.AddRange(new object[] { "0.5", "1", "2", "3", "4", "5", "8", "12" });
             toolTipTitleItem4.Text = "Brush Size";
             toolTipItem4.Text = "Brush size in cells";
