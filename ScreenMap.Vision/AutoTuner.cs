@@ -94,20 +94,20 @@ public sealed class AutoTuner
         };
     }
 
-    /// <summary>Sensitivity sweep: undistorts the frame ONCE with the supplied <paramref name="k1"/>
-    /// (the stored / chosen lens coefficient), sweeps the diff threshold, and picks the sensitivity
+    /// <summary>Sensitivity sweep: undistorts the frame ONCE with the supplied lens model
+    /// (see <see cref="FigurineDetector.Undistort(Mat, Mat, double, double, double, double)"/>), sweeps the diff threshold, and picks the sensitivity
     /// + min size that isolate the single placed token via <see cref="SelectThreshold"/>. Hard-aborts
     /// when the markers can't be found at any threshold.</summary>
-    public AutoTuneResult TuneSensitivity(Mat cameraFrame, Bitmap referenceView,
-        float pixelsPerCell, double k1)
+    public AutoTuneResult TuneSensitivity(Mat cameraFrame, Bitmap referenceView, float pixelsPerCell,
+        double cxFrac, double cyFrac, double k1, double k2)
     {
         if (cameraFrame == null || cameraFrame.Empty() || referenceView == null)
             return new AutoTuneResult { Success = false, Message = "no camera frame or reference view" };
 
         using var detector = new FigurineDetector { MinBlobAreaPx = 200 };
         using Mat undistortedFrame = new Mat();
-        if (Math.Abs(k1) > 0.001)
-            FigurineDetector.Undistort(cameraFrame, undistortedFrame, k1);
+        if (Math.Abs(k1) > 0.001 || Math.Abs(k2) > 0.001)
+            FigurineDetector.Undistort(cameraFrame, undistortedFrame, cxFrac, cyFrac, k1, k2);
         else
             cameraFrame.CopyTo(undistortedFrame);
 
@@ -126,10 +126,14 @@ public sealed class AutoTuner
         return result;
     }
 
+    /// <summary>Sensitivity sweep for a centered lens with only a k1 term.</summary>
+    public AutoTuneResult TuneSensitivity(Mat cameraFrame, Bitmap referenceView, float pixelsPerCell, double k1)
+        => TuneSensitivity(cameraFrame, referenceView, pixelsPerCell, 0.5, 0.5, k1, 0.0);
+
     /// <summary>Convenience: run the distortion sweep, then the sensitivity sweep with the chosen
     /// k1, returning a single result carrying both. Kept for callers/tests that want the combined
-    /// behavior; the UI drives <see cref="TuneDistortion"/> and <see cref="TuneSensitivity"/>
-    /// independently.</summary>
+    /// behavior; the UI only runs the sensitivity sweep, with the
+    /// lens model from <see cref="LensCalibrator"/>.</summary>
     public AutoTuneResult Tune(Mat cameraFrame, Bitmap referenceView, float pixelsPerCell)
     {
         var d = TuneDistortion(cameraFrame, referenceView, pixelsPerCell);

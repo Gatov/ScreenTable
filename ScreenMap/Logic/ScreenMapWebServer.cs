@@ -11,6 +11,7 @@ namespace ScreenMap.Logic;
 public class ScreenMapWebServer : IDisposable
 {
     public const int Port = 5001;
+    private const int AccessDenied = 5;
 
     private readonly HttpListener _listener;
     private readonly Func<Size, byte[]> _renderSnapshot;
@@ -48,11 +49,31 @@ public class ScreenMapWebServer : IDisposable
         _listener.Prefixes.Add($"http://+:{Port}/");
     }
 
-    public void Start()
+    public bool IsRunning => _cts != null;
+
+    /// <summary>Starts serving. Returns false with a message for the user when the port can't be used.</summary>
+    public bool TryStart(out string error)
     {
-        _listener.Start();
+        try
+        {
+            _listener.Start();
+        }
+        catch (HttpListenerException ex)
+        {
+            error = ex.ErrorCode == AccessDenied
+                ? "Web server could not start (Access Denied).\n" +
+                  "Run this once as Administrator to register the URL ACL:\n" +
+                  $"  netsh http add urlacl url=http://+:{Port}/ user=Everyone\n" +
+                  "After that, the app can run as a normal user."
+                : $"Web server could not start on port {Port}.\n{ex.Message}\n\n" +
+                  "Another program, or a second copy of ScreenMap, may be using the port. " +
+                  "Everything except the web view and sharing still works.";
+            return false;
+        }
+        error = null;
         _cts = new CancellationTokenSource();
         _listenerTask = Task.Run(() => ListenAsync(_cts.Token));
+        return true;
     }
 
     private async Task ListenAsync(CancellationToken ct)

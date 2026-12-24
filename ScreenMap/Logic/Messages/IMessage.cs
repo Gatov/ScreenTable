@@ -20,6 +20,10 @@ public class RevealAtMessage : MapMessage
     public bool Reveal { get; set; }
 }
 
+public class RevealAllMessage : MapMessage
+{
+}
+
 public class MarkAtMessage : MapMessage
 {
     public MarkAtMessage(PointF unscaledPoint, int radius, int color, int id)

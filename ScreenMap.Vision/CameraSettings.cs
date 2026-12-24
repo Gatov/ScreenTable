@@ -20,8 +20,14 @@ public class CameraSettings
     public double MinObjectCells { get; set; } = 1.0;
     public int DiffThreshold { get; set; } = 70;
     /// <summary>Fisheye/barrel lens distortion coefficient (OpenCV k1). 0 = no correction. Set by
-    /// Auto-distortion or the manual slider; applied to every detection frame before warping.</summary>
+    /// lens calibration or the manual slider; applied to every detection frame before warping.</summary>
     public double LensDistortionK1 { get; set; } = 0.0;
+    /// <summary>Second radial distortion coefficient (OpenCV k2). 0 = none. Set by lens calibration.</summary>
+    public double LensDistortionK2 { get; set; } = 0.0;
+    /// <summary>Principal point X as a fraction of frame width (0..1). 0.5 = center. Set by calibration.</summary>
+    public double LensCenterXFrac { get; set; } = 0.5;
+    /// <summary>Principal point Y as a fraction of frame height (0..1). 0.5 = center. Set by calibration.</summary>
+    public double LensCenterYFrac { get; set; } = 0.5;
     /// <summary>Expected number of figurines on the table. The detector keeps only this many of
     /// the strongest detections; 0 means auto-guess the count. Filters fakes/flares per map.</summary>
     public int ExpectedFigurines { get; set; } = 0;

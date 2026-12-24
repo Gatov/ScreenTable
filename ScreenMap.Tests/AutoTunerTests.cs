@@ -195,6 +195,63 @@ public class AutoTunerTests
         }
     }
 
+    /// <summary>Bends a straight image the way a lens would, so Undistort with the same model
+    /// straightens it again.</summary>
+    private static Mat Distort(Mat straight, double cxFrac, double cyFrac, double k1, double k2)
+    {
+        int w = straight.Width, h = straight.Height;
+        using var k = Mat.Eye(3, 3, MatType.CV_64FC1).ToMat();
+        k.Set<double>(0, 0, w);
+        k.Set<double>(1, 1, w);
+        k.Set<double>(0, 2, cxFrac * w);
+        k.Set<double>(1, 2, cyFrac * h);
+        using var dist = Mat.Zeros(1, 5, MatType.CV_64FC1).ToMat();
+        dist.Set<double>(0, 0, k1);
+        dist.Set<double>(0, 1, k2);
+        using var bent = new Mat(h, w, MatType.CV_32FC2);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                bent.Set(y, x, new Vec2f(x, y));
+        using var bentList = bent.Reshape(2, w * h);
+        using var sourceList = new Mat();
+        Cv2.UndistortPoints(bentList, sourceList, k, dist, null, k);
+        using var source = sourceList.Reshape(2, h);
+        var result = new Mat();
+        using var noSecondMap = new Mat();
+        Cv2.Remap(straight, result, source, noSecondMap, InterpolationFlags.Linear, BorderTypes.Replicate);
+        return result;
+    }
+
+    [Test]
+    public void TuneSensitivity_AppliesTheWholeLensModel()
+    {
+        const double cx = 0.55, cy = 0.45, k1 = 0.05, k2 = 0.15;
+        const float ppc = 40f;
+        using var view = TestSceneRenderer.RenderScene(new System.Drawing.Size(960, 540));
+        using var cameraView = (Bitmap)view.Clone();
+        using (var g = Graphics.FromImage(cameraView))
+        {
+            using var pen = new Pen(Color.Black, 6);
+            g.FillEllipse(Brushes.White, 460, 250, 40, 40);
+            g.DrawEllipse(pen, 460, 250, 40, 40);
+        }
+        using var straightBgra = BitmapConverter.ToMat(cameraView);
+        using var straight = straightBgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+        using var camera = Distort(straight, cx, cy, k1, k2);
+        using var straightened = new Mat();
+        FigurineDetector.Undistort(camera, straightened, cx, cy, k1, k2);
+        var expected = new AutoTuner().TuneSensitivity(straightened, view, ppc, k1: 0);
+        var k1Only = new AutoTuner().TuneSensitivity(camera, view, ppc, k1);
+        Assert.That(expected.Success, Is.True, expected.Message);
+        Assert.That(k1Only.TokenDiameterCells, Is.Not.EqualTo(expected.TokenDiameterCells),
+            "the scene must be able to tell the two lens models apart");
+
+        var r = new AutoTuner().TuneSensitivity(camera, view, ppc, cx, cy, k1, k2);
+
+        Assert.That(r.TokenDiameterCells, Is.EqualTo(expected.TokenDiameterCells));
+        Assert.That(r.DiffThreshold, Is.EqualTo(expected.DiffThreshold));
+    }
+
     [Test]
     public void Detector_NonZeroK1_UndistortsAndStillDetects()
     {
@@ -208,6 +265,30 @@ public class AutoTunerTests
 
             Assert.That(status, Is.EqualTo(DetectStatus.Ok), "markers still found after undistortion");
             Assert.That(dets.Length, Is.GreaterThanOrEqualTo(1), "the token survives the undistort path");
+        }
+    }
+
+    [Test]
+    public void Detector_OffCenterK2_UndistortsAndStillDetects()
+    {
+        var (frame, view) = LoadCapture("20260531-185301");
+        using (frame)
+        using (view)
+        {
+            // Full model: off-center principal point + second radial term must not break the pipeline.
+            using var tuned = new FigurineDetector
+            {
+                DiffThreshold = 80,
+                MinBlobAreaPx = 1500,
+                LensDistortionK1 = 0.05,
+                LensDistortionK2 = 0.01,
+                LensCenterXFrac = 0.52,
+                LensCenterYFrac = 0.48
+            };
+            var status = tuned.Detect(frame, view, out var dets);
+
+            Assert.That(status, Is.EqualTo(DetectStatus.Ok), "markers still found after full undistortion");
+            Assert.That(dets.Length, Is.GreaterThanOrEqualTo(1), "the token survives the full undistort path");
         }
     }
 

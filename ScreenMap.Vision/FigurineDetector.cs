@@ -72,6 +72,17 @@ public sealed class FigurineDetector : IDisposable
     /// before marker detection and warping. 0 (|k1| &lt;= 0.001) disables it.</summary>
     public double LensDistortionK1 { get; set; } = 0.0;
 
+    /// <summary>Second radial distortion coefficient (OpenCV k2), applied with
+    /// <see cref="LensDistortionK1"/>. 0 by default.</summary>
+    public double LensDistortionK2 { get; set; } = 0.0;
+
+    /// <summary>Principal point X as a fraction of frame width (0..1). 0.5 = frame center
+    /// (legacy behavior). Set by lens calibration; corrects an off-center optical axis.</summary>
+    public double LensCenterXFrac { get; set; } = 0.5;
+
+    /// <summary>Principal point Y as a fraction of frame height (0..1). 0.5 = frame center.</summary>
+    public double LensCenterYFrac { get; set; } = 0.5;
+
     /// <summary>When set, <see cref="Detect"/> also crops each detected figurine out of the
     /// aligned frame into <see cref="LastCrops"/>. Off by default so the overlay-only path
     /// stays allocation-free.</summary>
@@ -106,12 +117,13 @@ public sealed class FigurineDetector : IDisposable
         if (cameraFrame == null || cameraFrame.Empty() || playerView == null) return DetectStatus.Empty;
 
         // Correct lens fisheye/barrel distortion before anything else, so markers and map
-        // content line up with the (rectilinear) reference view. A near-zero k1 is a no-op.
+        // content line up with the (rectilinear) reference view. A near-zero k1/k2 is a no-op.
         Mat workingFrame = cameraFrame;
-        if (Math.Abs(LensDistortionK1) > 0.001)
+        if (Math.Abs(LensDistortionK1) > 0.001 || Math.Abs(LensDistortionK2) > 0.001)
         {
             EnsureMat(ref _undistorted, cameraFrame.Rows, cameraFrame.Cols, cameraFrame.Type());
-            Undistort(cameraFrame, _undistorted, LensDistortionK1);
+            Undistort(cameraFrame, _undistorted, LensCenterXFrac, LensCenterYFrac,
+                LensDistortionK1, LensDistortionK2);
             workingFrame = _undistorted;
         }
 
@@ -230,7 +242,12 @@ public sealed class FigurineDetector : IDisposable
 
         // Mask out the fiducial regions (centered on the reference markers, wherever they
         // are) — those always differ between the rendered view and the warped camera frame.
-        MaskAround(_thresh, refCenters.Values, 160);
+        // The half-extent only needs to cover the fiducial (black square + quiet + ring is
+        // ~118 px in the 960x540 reference) plus a registration/glare margin. The old 160
+        // blanked a 320 px square per corner (~275x225 px of playable area), swallowing
+        // figurines placed near the corners; 100 keeps the marker covered while reclaiming
+        // that corner play area. Raise it if marker-halo false positives reappear at corners.
+        MaskAround(_thresh, refCenters.Values, 100);
 
         // Apply a Closing operation to bridge gaps and connect fragmented reflections of a single figurine
         using var closeKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(15, 15));
@@ -464,19 +481,65 @@ public sealed class FigurineDetector : IDisposable
     }
 
     /// <summary>Removes lens fisheye/barrel distortion from <paramref name="src"/> into
-    /// <paramref name="dst"/> using a single radial coefficient k1. Intrinsics are approximated
-    /// from the frame size (fx=fy=width, principal point at the center). Shared by the live
-    /// detector and <see cref="AutoTuner"/> so both correct frames identically.</summary>
-    public static void Undistort(Mat src, Mat dst, double k1)
+    /// <paramref name="dst"/> using radial coefficients k1, k2 about a principal point given as a
+    /// fraction of frame size. Intrinsics: fx=fy=width. Shared by the live detector and calibration.</summary>
+    public static void Undistort(Mat src, Mat dst, double cxFrac, double cyFrac, double k1, double k2)
     {
         using var K = Mat.Eye(3, 3, MatType.CV_64FC1).ToMat();
-        K.Set<double>(0, 0, src.Width);   // fx
-        K.Set<double>(1, 1, src.Width);   // fy
-        K.Set<double>(0, 2, src.Width / 2.0);  // cx
-        K.Set<double>(1, 2, src.Height / 2.0); // cy
+        K.Set<double>(0, 0, src.Width);            // fx
+        K.Set<double>(1, 1, src.Width);            // fy
+        K.Set<double>(0, 2, cxFrac * src.Width);   // cx
+        K.Set<double>(1, 2, cyFrac * src.Height);  // cy
         using var distCoeffs = Mat.Zeros(1, 5, MatType.CV_64FC1).ToMat();
         distCoeffs.Set<double>(0, 0, k1);
+        distCoeffs.Set<double>(0, 1, k2);
         Cv2.Undistort(src, dst, K, distCoeffs);
+    }
+
+    /// <summary>Legacy single-coefficient, center-locked overload. Kept for the auto-distortion
+    /// sweep and its tests.</summary>
+    public static void Undistort(Mat src, Mat dst, double k1)
+        => Undistort(src, dst, 0.5, 0.5, k1, 0.0);
+
+    /// <summary>Undistorts + warps <paramref name="frame"/> to reference geometry using this
+    /// detector's current lens model and the four ArUco markers, then blends it 50/50 over
+    /// <paramref name="referenceView"/>. Aligned content looks sharp; misalignment ghosts. Returns
+    /// null if the markers aren't found. Caller owns/disposes the returned bitmap. Standalone
+    /// (own scratch Mats) so it never races the live Detect buffers.</summary>
+    public Bitmap RenderAlignmentOverlay(Mat frame, Bitmap referenceView)
+    {
+        if (frame == null || frame.Empty() || referenceView == null) return null;
+
+        Mat working = frame;
+        Mat undistortScratch = null;
+        if (Math.Abs(LensDistortionK1) > 0.001 || Math.Abs(LensDistortionK2) > 0.001)
+        {
+            undistortScratch = new Mat();
+            Undistort(frame, undistortScratch, LensCenterXFrac, LensCenterYFrac,
+                LensDistortionK1, LensDistortionK2);
+            working = undistortScratch;
+        }
+        try
+        {
+            var src = DetectMarkerCenters(working);
+            if (src == null) return null;
+
+            int dstW = referenceView.Width, dstH = referenceView.Height;
+            var refCenters = MarkerRenderer.GetFiducialCenters(new SizeF(dstW, dstH));
+            var srcPts = new[] { src[0], src[1], src[2], src[3] };
+            var dstPts = new[] { refCenters[0], refCenters[1], refCenters[2], refCenters[3] };
+            using var h = Cv2.GetPerspectiveTransform(srcPts, dstPts);
+            using var warped = new Mat();
+            Cv2.WarpPerspective(working, warped, h, new OpenCvSharp.Size(dstW, dstH));
+
+            using var refMat = BitmapConverter.ToMat(referenceView);
+            using var refBgr = refMat.Channels() == 4
+                ? refMat.CvtColor(ColorConversionCodes.BGRA2BGR) : refMat.Clone();
+            using var blend = new Mat();
+            Cv2.AddWeighted(warped, 0.5, refBgr, 0.5, 0, blend);
+            return BitmapConverter.ToBitmap(blend);
+        }
+        finally { undistortScratch?.Dispose(); }
     }
 
     private static void EnsureMat(ref Mat mat, int rows, int cols, MatType type)

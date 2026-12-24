@@ -1,0 +1,70 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+using NUnit.Framework;
+using ScreenMap.Forms;
+using ScreenMap.Vision;
+
+namespace ScreenMap.Tests;
+
+[TestFixture, Apartment(ApartmentState.STA)]
+public class CameraSettingsFormTests
+{
+    private static CameraSettings Calibrated() => new()
+    {
+        LensDistortionK1 = -0.0123,
+        MinObjectCells = 0.63,
+        IntervalSeconds = 0.75,
+        DiffThreshold = 155
+    };
+
+    // No probing: tests must not switch on real cameras.
+    private static CameraSettingsForm Open(CameraSettings settings) => new(settings, () => Array.Empty<int>());
+
+    private static IEnumerable<Control> Descendants(Control root) =>
+        root.Controls.Cast<Control>().SelectMany(c => Descendants(c).Prepend(c));
+
+    // The min-size slider is the only one that ends at 6 cells.
+    private static TrackBar MinSizeSlider(Control form) =>
+        Descendants(form).OfType<TrackBar>().Single(t => t.Maximum == 6);
+
+    [Test]
+    public void UntouchedSliders_KeepExactTunedValues()
+    {
+        var settings = Calibrated();
+        using var form = Open(settings);
+
+        form.ApplyToSettings();
+
+        Assert.That(settings.LensDistortionK1, Is.EqualTo(-0.0123));
+        Assert.That(settings.MinObjectCells, Is.EqualTo(0.63));
+        Assert.That(settings.IntervalSeconds, Is.EqualTo(0.75));
+        Assert.That(settings.DiffThreshold, Is.EqualTo(155));
+    }
+
+    [Test]
+    public void MovedSlider_ChangesOnlyItsOwnSetting()
+    {
+        var settings = Calibrated();
+        using var form = Open(settings);
+
+        MinSizeSlider(form).Value = 3;
+        form.ApplyToSettings();
+
+        Assert.That(settings.MinObjectCells, Is.EqualTo(3));
+        Assert.That(settings.LensDistortionK1, Is.EqualTo(-0.0123));
+    }
+
+    [Test]
+    public void Label_ShowsTheTunedValueNotTheRoundedOne()
+    {
+        using var form = Open(Calibrated());
+
+        var labels = Descendants(form).OfType<Label>().Select(l => l.Text).ToArray();
+
+        Assert.That(labels, Has.Some.StartsWith($"Min object size: {0.63:0.##} cells"));
+        Assert.That(labels, Has.Some.StartsWith($"Lens distortion: {-0.0123:0.000}"));
+    }
+}

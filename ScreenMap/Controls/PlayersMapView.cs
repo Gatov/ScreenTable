@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 using ScreenMap.Logic;
+using ScreenMap.Vision;
 // ReSharper disable LocalizableElement
 
 namespace ScreenMap.Controls;
@@ -10,6 +11,11 @@ namespace ScreenMap.Controls;
 public partial class PlayersMapView : UserControl
 {
     private PlayersMap _map;
+
+    /// <summary>When true, paint shows the lens-calibration chessboard instead of the normal
+    /// map, so the camera captures the board while it faces the (real, physical) screen this
+    /// control renders to. Set/cleared by <see cref="ScreenMap.Logic.PlayerController.SetShowCalibrationBoard"/>.</summary>
+    public bool ShowCalibrationBoard { get; set; }
 
     public PlayersMapView()
     {
@@ -48,6 +54,11 @@ public partial class PlayersMapView : UserControl
     }
     private void OnPaint(object sender, PaintEventArgs e)
     {
+        if (ShowCalibrationBoard)
+        {
+            CalibrationPatternRenderer.DrawCalibrationBoard(e.Graphics, ClientSize);
+            return;
+        }
         if (_map != null)
         {
             _map.OnPaint(e.Graphics, ClientSize);

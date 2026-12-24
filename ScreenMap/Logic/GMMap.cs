@@ -25,6 +25,8 @@ public class GmMap : IDisposable
     private RectangleF _lastSeenClientrect;
     private int _nextMarkId;
     private bool _showGrid = true;
+    private string _jsonFile;
+    private bool _loading;
     private readonly Color _gridColor = Color.FromArgb(128, Color.Yellow);
     private const float MaxWidth = 4096;
     private const float MaxHeight = 3000;
@@ -39,32 +41,78 @@ public class GmMap : IDisposable
 
     public event Action<RectangleF> OnRectUpdated;
 
+    /// <summary>True when the map has edits that are not in its JSON file yet.</summary>
+    public bool IsDirty { get; private set; }
+
+    /// <summary>Raised after a map has been opened successfully.</summary>
+    public event Action Loaded;
+
+    /// <summary>Raised after every edit that belongs in the JSON file.</summary>
+    public event Action Changed;
+
+    /// <summary>Opens an image or its JSON file. If that fails, the current map stays as it was.</summary>
     public void LoadMap(string filename)
     {
-        _mapInfo = LoadMapInfo(filename);
-        var newMap = Image.FromFile(_mapInfo.FileName);
-        var data = File.ReadAllBytes(_mapInfo.FileName);
-        OnMessage?.Invoke(new NewImageMessage(Path.GetFileNameWithoutExtension(_mapInfo.FileName), data));
+        // Everything that can fail on a bad file happens before the current map is touched.
+        var jsonFile = GenerateMapInfoFilename(filename);
+        var newInfo = LoadMapInfo(filename);
+        var data = File.ReadAllBytes(newInfo.FileName);
+        var newMap = OpenImage(newInfo.FileName);
 
-        if (!ReferenceEquals(_scaledImage, _originalImage))
-            _scaledImage?.Dispose();
-        _originalImage?.Dispose();
-        _scaledGmOverlay?.Dispose();
-
-        _originalImage = newMap;
-        //_scale = Math.Min(1,Math.Min(MaxWidth / newMap.Width, MaxHeight / newMap.Height));
-        _scale = 1;
-        //_scaledImage = new Bitmap(newMap, (int)Math.Ceiling(newMap.Width*_scale), (int)Math.Ceiling(newMap.Height*_scale));
-        _scaledImage = _originalImage;
-        UpdateInfo();
-        InitializeGmOverlay(newMap);
-        if (_mapInfo.History?.Any() == true)
+        _loading = true;
+        try
         {
-            var old = _mapInfo.History;
-            _mapInfo.History = new List<Operation>();
-            ReplayHistory(old);
+            _jsonFile = jsonFile;
+            _mapInfo = newInfo;
+            OnMessage?.Invoke(new NewImageMessage(Path.GetFileNameWithoutExtension(_mapInfo.FileName), data));
+
+            if (!ReferenceEquals(_scaledImage, _originalImage))
+                _scaledImage?.Dispose();
+            _originalImage?.Dispose();
+            _scaledGmOverlay?.Dispose();
+
+            _originalImage = newMap;
+            //_scale = Math.Min(1,Math.Min(MaxWidth / newMap.Width, MaxHeight / newMap.Height));
+            _scale = 1;
+            //_scaledImage = new Bitmap(newMap, (int)Math.Ceiling(newMap.Width*_scale), (int)Math.Ceiling(newMap.Height*_scale));
+            _scaledImage = _originalImage;
+            UpdateInfo();
+            InitializeGmOverlay(newMap);
+            if (_mapInfo.History?.Any() == true)
+            {
+                var old = _mapInfo.History;
+                _mapInfo.History = new List<Operation>();
+                ReplayHistory(old);
+            }
+            foreach (var m in _mapInfo.Marks)
+                OnMessage?.Invoke(new MarkAtMessage(m.AsPoint, m.Radius, m.ArgbColor, m.Id));
+            _nextMarkId = _mapInfo.Marks.Count > 0 ? _mapInfo.Marks.Max(m => m.Id) : 0;
         }
-        _nextMarkId = _mapInfo.Marks.Count > 0 ? _mapInfo.Marks.Max(m => m.Id) : 0;
+        finally
+        {
+            _loading = false;
+        }
+        IsDirty = false;
+        Loaded?.Invoke();
+    }
+
+    private static Image OpenImage(string filename)
+    {
+        try
+        {
+            return Image.FromFile(filename);
+        }
+        catch (OutOfMemoryException ex) // how GDI+ reports a file that is not an image
+        {
+            throw new InvalidDataException($"{Path.GetFileName(filename)} could not be read as an image.", ex);
+        }
+    }
+
+    private void MarkDirty()
+    {
+        if (_loading) return;
+        IsDirty = true;
+        Changed?.Invoke();
     }
 
     private void ReplayHistory(List<Operation> mapInfoHistory)
@@ -76,6 +124,8 @@ public class GmMap : IDisposable
                 case OperationType.RevealAt: RevealAt(new PointF(op.X, op.Y), op.Value, true);
                     break;
                 case OperationType.Hide: RevealAt(new PointF(op.X, op.Y), op.Value, false);
+                    break;
+                case OperationType.RevealAll: RevealAll();
                     break;
             }
         }
@@ -89,7 +139,8 @@ public class GmMap : IDisposable
         if (File.Exists(jsonFile))
         {
             string text = File.ReadAllText(jsonFile);
-            mapInfo = JsonConvert.DeserializeObject<MapInfo>(text);
+            mapInfo = JsonConvert.DeserializeObject<MapInfo>(text)
+                      ?? throw new InvalidDataException($"{Path.GetFileName(jsonFile)} is empty.");
         }
         else
         {
@@ -147,6 +198,21 @@ public class GmMap : IDisposable
         OnMessage?.Invoke(new RevealAtMessage(unscaledPoint, brushSize, reveal));
         
         OnRectUpdated?.Invoke(rect);
+        MarkDirty();
+    }
+
+    /// <summary>Removes all fog. Areas can still be hidden again afterwards.</summary>
+    public void RevealAll()
+    {
+        if (_scaledGmOverlay == null) return; // no map loaded
+        using (Graphics g = Graphics.FromImage(_scaledGmOverlay))
+            g.Clear(Color.Transparent);
+        // Everything painted before this point no longer matters.
+        _mapInfo.History.Clear();
+        _mapInfo.History.Add(new Operation { Type = OperationType.RevealAll });
+        OnMessage?.Invoke(new RevealAllMessage());
+        OnRectUpdated?.Invoke(RectangleF.Empty);
+        MarkDirty();
     }
 
     public void MarkAt(PointF unscaledPoint, float brushSize, int argbColor)
@@ -157,6 +223,7 @@ public class GmMap : IDisposable
             ArgbColor = argbColor, Radius = (int)brushSize, Id = markId});
         OnMessage?.Invoke(new MarkAtMessage(unscaledPoint, (int)brushSize, argbColor, markId));
         OnRectUpdated?.Invoke(rect);
+        MarkDirty();
     }
     public void RemoveMarkAt(PointF unscaledPos)
     {
@@ -168,6 +235,7 @@ public class GmMap : IDisposable
                 _mapInfo.Marks.RemoveAt(i);
                 OnMessage?.Invoke(new MarkAtMessage(m.AsPoint, 0, m.ArgbColor, m.Id)); // remove it
                 OnRectUpdated?.Invoke(RectangleF.Empty);
+                MarkDirty();
                 return;
             }
         }
@@ -220,19 +288,35 @@ public class GmMap : IDisposable
     {
         OnMessage?.Invoke(new GridDataMessage(_mapInfo.OffsetX, _mapInfo.OffsetY, _mapInfo.CellSize));
         OnMessage?.Invoke(new GridVisibilityMessage(_showGrid));
+        MarkDirty();
     }
 
     public void CenterAt(PointF unscaledPos)
     {
         OnMessage?.Invoke(new CenterAtMessage(){Location = unscaledPos});
+        MarkDirty();
     }
 
     public void SaveMapInfo()
     {
         if(_mapInfo == null ) return;
-        var jsonFile = GenerateMapInfoFilename(_mapInfo.FileName);
         var text = JsonConvert.SerializeObject(_mapInfo);
-        File.WriteAllText(jsonFile, text);
+        ReplaceFile(_jsonFile, text);
+        IsDirty = false;
+    }
+
+    // Writes a temporary file first, so a crash mid-write cannot leave a broken JSON behind.
+    private static void ReplaceFile(string filename, string text)
+    {
+        var temp = filename + ".tmp";
+        using (var stream = new FileStream(temp, FileMode.Create))
+        using (var writer = new StreamWriter(stream))
+        {
+            writer.Write(text);
+            writer.Flush();
+            stream.Flush(flushToDisk: true);
+        }
+        File.Move(temp, filename, overwrite: true);
     }
 
     public void ProcessMessage(MapMessage msg)

@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Net;
 using System.Threading;
 using System.Windows.Forms;
 using ScreenMap.Forms;
@@ -22,6 +21,8 @@ namespace ScreenMap
         private DetectionService _detectionService;
         private CameraPreviewForm _previewForm;
         private PlayerController _controller;
+        private MapAutoSaver _autoSaver;
+        private bool _autoSaveFailing;
         private static readonly Size CameraSnapshotSize = new Size(960, 540);
 
         public GMMainForm()
@@ -36,6 +37,8 @@ namespace ScreenMap
             gmMapView1.Map.OnMessage += controller.ProcessMessage;
             controller.OnMessage += gmMapView1.Map.ProcessMessage;
             gmMapView1.ToolChange += GmMapViewOnToolChange;
+            gmMapView1.Map.Loaded += UpdateMapButtons;
+            UpdateMapButtons();
             //controller.OnMessage += gmMapView1.
             xtraScrollableControl1.AlwaysScrollActiveControlIntoView = false;
 
@@ -54,22 +57,19 @@ namespace ScreenMap
                     ? (byte[])Invoke(() => controller.RenderSnapshotPng(size))
                     : controller.RenderSnapshotPng(size);
             });
-            try
+            if (!_webServer.TryStart(out var webError))
+                MessageBox.Show(webError, "ScreenMap Web Server", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+            _autoSaver = new MapAutoSaver(gmMapView1.Map);
+            _autoSaver.SaveAttempted += OnAutoSaveAttempted;
+            FormClosing += (_, e) =>
             {
-                _webServer.Start();
-            }
-            catch (HttpListenerException ex) when (ex.ErrorCode == 5)
-            {
-                MessageBox.Show(
-                    "Web server could not start (Access Denied).\n" +
-                    "Run this once as Administrator to register the URL ACL:\n" +
-                    "  netsh http add urlacl url=http://+:5001/ user=Everyone\n" +
-                    "After that, the app can run as a normal user.",
-                    "ScreenMap Web Server", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+                if (!gmMapView1.SaveBeforeLeaving()) e.Cancel = true;
+            };
 
             FormClosed += (_, _) =>
             {
+                _autoSaver.Dispose();
                 _previewForm?.Dispose();
                 _detectionService?.Dispose();
                 _webServer.Dispose();
@@ -83,6 +83,28 @@ namespace ScreenMap
             barEditItemMinis.EditValueChanged += barEditItemMinis_EditValueChanged;
         }
 
+        // These act on the open map; sharing and camera setup work without one.
+        private void UpdateMapButtons()
+        {
+            bool hasMap = gmMapView1.Map.Info != null;
+            barButtonItemSave.Enabled = hasMap;
+            barCheckItemCalibrate.Enabled = hasMap;
+            barCheckItemMarks.Enabled = hasMap;
+            barCheckItemGrid.Enabled = hasMap;
+            barListItemBrushes.Enabled = hasMap;
+            barButtonItemRevealAll.Enabled = hasMap;
+            barButtonItemAutoSensitivity.Enabled = hasMap;
+        }
+
+        private void OnAutoSaveAttempted(Exception error)
+        {
+            if (error != null)
+                barStaticItemHint.Caption = $"NOT SAVED, will retry: {error.Message}";
+            else if (_autoSaveFailing)
+                barStaticItemHint.Caption = "Map saved";
+            _autoSaveFailing = error != null;
+        }
+
         private void InitializeDetectionService()
         {
             _detectionService?.Dispose();
@@ -93,7 +115,11 @@ namespace ScreenMap
                 size => SafeInvoke(() => _controller.RenderSnapshotBitmap(size, includeDetections: false)),
                 size => SafeInvoke(() => _controller.GetSnapshotViewRect(size)),
                 CameraSnapshotSize,
-                size => SafeInvoke(() => _controller.GetPixelsPerCell(size)));
+                size => SafeInvoke(() => _controller.GetPixelsPerCell(size)),
+                // Called from the Calibrate-lens click handler on the UI thread,
+                // so no Invoke/SafeInvoke marshaling is needed here (unlike the callbacks above,
+                // which the background detection timer also calls).
+                show => _controller.SetShowCalibrationBoard(show));
             _detectionService.DetectionsUpdated += OnDetectionsUpdated;
             _detectionService.Apply(_cameraSettings);
             UpdateCameraStatus();
@@ -125,6 +151,13 @@ namespace ScreenMap
             barStaticItemCameraStatus.Caption = $"Camera: {text} | ppcXY={ppx:0}/{ppy:0}";
         }
 
+        // One-shot status override for actions (like lens calibration) whose outcome message is
+        // more useful to the user than the periodic detection-cycle status it would otherwise show.
+        private void UpdateCameraStatus(string message)
+        {
+            barStaticItemCameraStatus.Caption = $"Camera: {message}";
+        }
+
         private void barEditItemMinis_EditValueChanged(object sender, EventArgs e)
         {
             _cameraSettings.ExpectedFigurines = Convert.ToInt32(barEditItemMinis.EditValue ?? 0);
@@ -153,17 +186,6 @@ namespace ScreenMap
             }
         }
 
-        private void barButtonItemAutoDistortion_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
-        {
-            var prompt = MessageBox.Show(this,
-                "Clear all tokens so only the map and its four markers are visible, then click OK.\n\n" +
-                "Auto-distortion will find the lens correction that best straightens the map.",
-                "Auto-distortion", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-            if (prompt != DialogResult.OK) return;
-
-            RunAutoTune(() => _detectionService.AutoTuneDistortion(), "Auto-distortion");
-        }
-
         private void barButtonItemAutoSensitivity_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             var prompt = MessageBox.Show(this,
@@ -176,7 +198,57 @@ namespace ScreenMap
             RunAutoTune(() => _detectionService.AutoTuneSensitivity(), "Auto-sensitivity");
         }
 
-        // Shared wait-cursor + failure-reporting wrapper for the two one-shot auto-tune buttons.
+        private async void barButtonItemCalibrateLens_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
+        {
+            var prompt = MessageBox.Show(this,
+                "Clear the table. A checkerboard will appear on the screen — keep the camera still " +
+                "and glare low, then click OK. Calibration will straighten the whole map.",
+                "Calibrate lens", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
+            if (prompt != DialogResult.OK) return;
+
+            Cursor = Cursors.WaitCursor;
+            Enabled = false; // the window stays responsive, but nothing may change underneath
+            LensCalibrationResult result;
+            try { result = await _detectionService.CalibrateLensAsync(); }
+            finally
+            {
+                Enabled = true;
+                Cursor = Cursors.Default;
+            }
+
+            UpdateCameraStatus(result.Message);
+
+            // Show the verification blend so the user can judge how well the corrected camera maps.
+            if (result.AlignmentOverlay != null)
+            {
+                using var dlg = new Form
+                {
+                    Text = result.Message + " — sharp = good, ghosted = re-run",
+                    ClientSize = result.AlignmentOverlay.Size,
+                    StartPosition = FormStartPosition.CenterParent
+                };
+                using var pic = new PictureBox
+                {
+                    Dock = DockStyle.Fill,
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    Image = result.AlignmentOverlay
+                };
+                dlg.Controls.Add(pic);
+                dlg.ShowDialog(this);
+                result.AlignmentOverlay.Dispose();
+            }
+            else
+            {
+                // No overlay to fall back on (calibration failed, or no camera frame was
+                // available) — the modal MessageBox is the user's ONLY guaranteed-visible
+                // feedback, since the periodic status-bar update would otherwise overwrite
+                // result.Message within one detection-timer tick.
+                MessageBox.Show(this, result.Message, "Calibrate lens",
+                    MessageBoxButtons.OK, result.Success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            }
+        }
+
+        // Wait-cursor + failure-reporting wrapper for the auto-tune button.
         private void RunAutoTune(Func<AutoTuneResult> tune, string title)
         {
             Cursor = Cursors.WaitCursor;
@@ -246,6 +318,18 @@ namespace ScreenMap
             barListItemBrushes.Caption = str;
         }
 
+        private void barButtonItemRevealAll_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
+        {
+            // Players see the result at once and earlier strokes are dropped, so guard against a misclick.
+            var answer = MessageBox.Show(this,
+                "Show the whole map to the players?\n\nThis replaces the areas you painted and cannot be undone. " +
+                "You can still hide areas afterwards with Shift + left button.",
+                "Reveal all", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+            if (answer != DialogResult.OK) return;
+
+            gmMapView1.RevealAll();
+        }
+
         private void barCheckItemGrid_CheckedChanged(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             gmMapView1.SetGridVisible(barCheckItemGrid.Checked);
@@ -253,6 +337,14 @@ namespace ScreenMap
 
         private async void barButtonItemShare_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
+            if (!_webServer.IsRunning)
+            {
+                MessageBox.Show(
+                    $"The web view is not running, so there is nothing to share. Free port {ScreenMapWebServer.Port} and restart ScreenMap.",
+                    "Share", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             if (_tunnel != null && _tunnel.IsRunning)
             {
                 Clipboard.SetText(_tunnel.Url);

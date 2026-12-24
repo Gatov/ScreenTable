@@ -51,11 +51,12 @@ namespace ScreenMap
             barCheckItemCalibrate = new DevExpress.XtraBars.BarCheckItem();
             barCheckItemMarks = new DevExpress.XtraBars.BarCheckItem();
             barCheckItemGrid = new DevExpress.XtraBars.BarCheckItem();
+            barButtonItemRevealAll = new DevExpress.XtraBars.BarButtonItem();
             barButtonItemShare = new DevExpress.XtraBars.BarButtonItem();
             barButtonItemCamera = new DevExpress.XtraBars.BarButtonItem();
             barButtonItemPreview = new DevExpress.XtraBars.BarButtonItem();
-            barButtonItemAutoDistortion = new DevExpress.XtraBars.BarButtonItem();
             barButtonItemAutoSensitivity = new DevExpress.XtraBars.BarButtonItem();
+            barButtonItemCalibrateLens = new DevExpress.XtraBars.BarButtonItem();
             barStaticItemCameraStatus = new DevExpress.XtraBars.BarStaticItem();
             barEditItemMinis = new DevExpress.XtraBars.BarEditItem();
             repositoryItemSpinEditMinis = new DevExpress.XtraEditors.Repository.RepositoryItemSpinEdit();
@@ -92,8 +93,8 @@ namespace ScreenMap
             barManager1.DockControls.Add(barDockControlLeft);
             barManager1.DockControls.Add(barDockControlRight);
             barManager1.Form = this;
-            barManager1.Items.AddRange(new DevExpress.XtraBars.BarItem[] { barCheckItemCalibrate, barButtonItemSave, barListItemBrushes, barCheckItemMarks, barStaticItemHint, barCheckItemGrid, barButtonItemShare, barButtonItemCamera, barButtonItemPreview, barStaticItemCameraStatus, barEditItemMinis, barButtonItemAutoDistortion, barButtonItemAutoSensitivity });
-            barManager1.MaxItemId = 15;
+            barManager1.Items.AddRange(new DevExpress.XtraBars.BarItem[] { barCheckItemCalibrate, barButtonItemSave, barListItemBrushes, barCheckItemMarks, barStaticItemHint, barCheckItemGrid, barButtonItemShare, barButtonItemCamera, barButtonItemPreview, barStaticItemCameraStatus, barEditItemMinis, barButtonItemAutoSensitivity, barButtonItemCalibrateLens, barButtonItemRevealAll });
+            barManager1.MaxItemId = 17;
             barManager1.RepositoryItems.AddRange(new DevExpress.XtraEditors.Repository.RepositoryItem[] { repositoryItemSpinEditMinis });
             barManager1.StatusBar = bar3;
             // 
@@ -103,7 +104,7 @@ namespace ScreenMap
             bar1.DockCol = 0;
             bar1.DockRow = 0;
             bar1.DockStyle = DevExpress.XtraBars.BarDockStyle.Top;
-            bar1.LinksPersistInfo.AddRange(new DevExpress.XtraBars.LinkPersistInfo[] { new DevExpress.XtraBars.LinkPersistInfo(barButtonItemSave), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemCalibrate, true), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemMarks), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemGrid, true), new DevExpress.XtraBars.LinkPersistInfo(barListItemBrushes, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemShare, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemCamera, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemPreview), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemAutoDistortion), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemAutoSensitivity), new DevExpress.XtraBars.LinkPersistInfo(barEditItemMinis, true) });
+            bar1.LinksPersistInfo.AddRange(new DevExpress.XtraBars.LinkPersistInfo[] { new DevExpress.XtraBars.LinkPersistInfo(barButtonItemSave), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemCalibrate, true), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemMarks), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemGrid, true), new DevExpress.XtraBars.LinkPersistInfo(barListItemBrushes, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemRevealAll), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemShare, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemCamera, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemPreview), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemAutoSensitivity), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemCalibrateLens), new DevExpress.XtraBars.LinkPersistInfo(barEditItemMinis, true) });
             bar1.Text = "Tools";
             // 
             // barButtonItemSave
@@ -127,7 +128,7 @@ namespace ScreenMap
             barCheckItemCalibrate.ImageOptions.Image = (System.Drawing.Image)resources.GetObject("barCheckItemCalibrate.ImageOptions.Image");
             barCheckItemCalibrate.Name = "barCheckItemCalibrate";
             toolTipTitleItem2.Text = "Calibration Tool";
-            toolTipItem2.Text = "L-Button to mark the grid\r\nthen\r\nMouse Wheel to adjust cell size";
+            toolTipItem2.Text = "Drag a square over several grid cells\r\nMouse Wheel - change the number of cells\r\nShift-Wheel or arrow keys - fine tune";
             superToolTip2.Items.Add(toolTipTitleItem2);
             superToolTip2.Items.Add(toolTipItem2);
             barCheckItemCalibrate.SuperTip = superToolTip2;
@@ -155,6 +156,13 @@ namespace ScreenMap
             barCheckItemGrid.Checked = true;
             barCheckItemGrid.CheckedChanged += barCheckItemGrid_CheckedChanged;
             //
+            // barButtonItemRevealAll
+            //
+            barButtonItemRevealAll.Caption = "Reveal all";
+            barButtonItemRevealAll.Id = 16;
+            barButtonItemRevealAll.Name = "barButtonItemRevealAll";
+            barButtonItemRevealAll.ItemClick += barButtonItemRevealAll_ItemClick;
+            //
             // barButtonItemShare
             //
             barButtonItemShare.Caption = "Share";
@@ -176,19 +184,19 @@ namespace ScreenMap
             barButtonItemPreview.Name = "barButtonItemPreview";
             barButtonItemPreview.ItemClick += barButtonItemPreview_ItemClick;
             //
-            // barButtonItemAutoDistortion
-            //
-            barButtonItemAutoDistortion.Caption = "Auto-distortion";
-            barButtonItemAutoDistortion.Id = 13;
-            barButtonItemAutoDistortion.Name = "barButtonItemAutoDistortion";
-            barButtonItemAutoDistortion.ItemClick += barButtonItemAutoDistortion_ItemClick;
-            //
             // barButtonItemAutoSensitivity
             //
             barButtonItemAutoSensitivity.Caption = "Auto-sensitivity";
             barButtonItemAutoSensitivity.Id = 14;
             barButtonItemAutoSensitivity.Name = "barButtonItemAutoSensitivity";
             barButtonItemAutoSensitivity.ItemClick += barButtonItemAutoSensitivity_ItemClick;
+            //
+            // barButtonItemCalibrateLens
+            //
+            barButtonItemCalibrateLens.Caption = "Calibrate lens";
+            barButtonItemCalibrateLens.Id = 15;
+            barButtonItemCalibrateLens.Name = "barButtonItemCalibrateLens";
+            barButtonItemCalibrateLens.ItemClick += barButtonItemCalibrateLens_ItemClick;
             //
             // barStaticItemCameraStatus
             //
@@ -331,11 +339,12 @@ namespace ScreenMap
         private DevExpress.XtraBars.BarCheckItem barCheckItemMarks;
         private DevExpress.XtraBars.BarStaticItem barStaticItemHint;
         private DevExpress.XtraBars.BarCheckItem barCheckItemGrid;
+        private DevExpress.XtraBars.BarButtonItem barButtonItemRevealAll;
         private DevExpress.XtraBars.BarButtonItem barButtonItemShare;
         private DevExpress.XtraBars.BarButtonItem barButtonItemCamera;
         private DevExpress.XtraBars.BarButtonItem barButtonItemPreview;
-        private DevExpress.XtraBars.BarButtonItem barButtonItemAutoDistortion;
         private DevExpress.XtraBars.BarButtonItem barButtonItemAutoSensitivity;
+        private DevExpress.XtraBars.BarButtonItem barButtonItemCalibrateLens;
         private DevExpress.XtraBars.BarStaticItem barStaticItemCameraStatus;
         private DevExpress.XtraBars.BarEditItem barEditItemMinis;
         private DevExpress.XtraEditors.Repository.RepositoryItemSpinEdit repositoryItemSpinEditMinis;

@@ -40,8 +40,9 @@ public class ToolCalibrate : ITool, IKeyTool
     public void OnMouseUp(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
     {
         _calibrationCurrent = unscaledPos;
-        RequiresRepaint?.Invoke(RectangleF.Empty); // full repaint
         _inSelection = false;
+        // Cells are square, so show the square that is really used.
+        Resize(0);
     }
 
     public void OnMouseMove(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
@@ -58,24 +59,42 @@ public class ToolCalibrate : ITool, IKeyTool
     {
         if (modifiers.HasFlag(Keys.Shift))
         {
-            //_calibrationCellSize *= (1+0.002f * ticks / 120);
-            // ReSharper disable once PossibleLossOfFraction
-            _calibrationCurrent.X = (int)_calibrationCurrent.X + ticks / 120;
-            // ReSharper disable once PossibleLossOfFraction
-            _calibrationCurrent.Y = (int)_calibrationCurrent.Y + ticks / 120;
+            Resize(ticks / 120);
         }
         else
         {
             // ReSharper disable once PossibleLossOfFraction
             _calibrationCells += ticks / 120;
             _calibrationCells = Math.Max(2, _calibrationCells);
+            ApplySelection();
         }
-        
-        float minDistance = Math.Min(_calibrationCurrent.X - _calibrationStart.X,
-            _calibrationCurrent.Y - _calibrationStart.Y);
-        _calibrationCellSize = minDistance / _calibrationCells; // we will fit 5 cells in there
-        
-        UpdateInfo();
+    }
+
+    // Side of the selected square; it may have been dragged in any direction.
+    private float SelectionSize => Math.Min(Math.Abs(_calibrationCurrent.X - _calibrationStart.X),
+        Math.Abs(_calibrationCurrent.Y - _calibrationStart.Y));
+
+    /// <summary>Makes the selected square larger or smaller, keeping its starting corner.</summary>
+    private void Resize(int pixels)
+    {
+        if (SelectionSize > 0)
+        {
+            float size = Math.Max(1, SelectionSize + pixels);
+            _calibrationCurrent = new PointF(
+                _calibrationStart.X + Math.Sign(_calibrationCurrent.X - _calibrationStart.X) * size,
+                _calibrationStart.Y + Math.Sign(_calibrationCurrent.Y - _calibrationStart.Y) * size);
+        }
+        ApplySelection();
+    }
+
+    private void ApplySelection()
+    {
+        float cellSize = SelectionSize / _calibrationCells;
+        if (cellSize >= _minCalibrationCellSize) // ignores clicks and accidental tiny drags
+        {
+            _calibrationCellSize = cellSize;
+            UpdateInfo();
+        }
         RequiresRepaint?.Invoke(RectangleF.Empty); // full repaint
     }
 
@@ -123,7 +142,7 @@ public class ToolCalibrate : ITool, IKeyTool
         graphics.DrawLine(cross, 0, _calibrationCurrent.Y, width, _calibrationCurrent.Y);
 
     }
-    public string Hint => "Use MLB to select grid area then Wheel to adjust cell size. Shift-Wheel to fine tune.";
+    public string Hint => "Drag a square over several grid cells, then Wheel to change the number of cells. Shift-Wheel or arrow keys to fine tune.";
 
     public void Dispose()
     {
@@ -133,12 +152,10 @@ public class ToolCalibrate : ITool, IKeyTool
     {
         switch (e.KeyCode)
         {
-            case Keys.Left: _calibrationCurrent.X = (int)_calibrationCurrent.X - 1; e.Handled = true; break;
-            case Keys.Right: _calibrationCurrent.X = (int)_calibrationCurrent.X + 1; e.Handled = true; break;
-            case Keys.Up: _calibrationCurrent.Y = (int)_calibrationCurrent.Y - 1; e.Handled = true; break;
-            case Keys.Down: _calibrationCurrent.Y = (int)_calibrationCurrent.Y + 1; e.Handled = true; break;
+            case Keys.Left:
+            case Keys.Up: Resize(-1); e.Handled = true; break;
+            case Keys.Right:
+            case Keys.Down: Resize(1); e.Handled = true; break;
         }
-        if(e.Handled)
-            RequiresRepaint?.Invoke(RectangleF.Empty); // full repaint
     }
 }

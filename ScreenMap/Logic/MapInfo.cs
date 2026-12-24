@@ -21,6 +21,7 @@ public class MapInfo
     [DataMember]
     public List<Operation> History { get; set; } = new();
 
+    [DataMember]
     public List<Mark> Marks { get; set; } = new();
 }
 
@@ -42,7 +43,9 @@ public enum OperationType
     [DataMember(Name="R")]
     RevealAt,
     [DataMember(Name="H")]
-    Hide
+    Hide,
+    // Stored in the JSON as a number, so new values go last.
+    RevealAll
 }
 
 [DataContract]
