@@ -30,7 +30,6 @@ public class GmMap : IDisposable
     private readonly EditHistory _edits = new();
     private FogEdit _stroke; // the edit that the current mouse stroke adds to
     private bool _strokeOpen;
-    private readonly Color _gridColor = Color.FromArgb(128, Color.Yellow);
     private readonly Color _gmFog = Color.FromArgb(200, Color.Gray);
     private const float MaxWidth = 4096;
     private const float MaxHeight = 3000;
@@ -360,9 +359,11 @@ public class GmMap : IDisposable
 
         if (_showGrid && _mapInfo != null && _mapInfo.CellSize > 0)
         {
-            using var pen = new Pen(_gridColor, 1f);
-            float right = unscaledRect.X + unscaledRect.Width;
-            float bottom = unscaledRect.Y + unscaledRect.Height;
+            var style = new GridStyle(_mapInfo.GridLevel);
+            using var pen = new Pen(style.Color, style.Thickness);
+            // A thick line can reach into the area from just outside it.
+            float right = unscaledRect.Right + pen.Width;
+            float bottom = unscaledRect.Bottom + pen.Width;
             for (float x = _mapInfo.OffsetX; x < right; x += _mapInfo.CellSize)
                 g.Graphics.DrawLine(pen, x, unscaledRect.Y, x, bottom);
             for (float y = _mapInfo.OffsetY; y < bottom; y += _mapInfo.CellSize)
@@ -375,6 +376,18 @@ public class GmMap : IDisposable
         _showGrid = show;
         OnMessage?.Invoke(new GridVisibilityMessage(show));
         OnRectUpdated?.Invoke(RectangleF.Empty);
+    }
+
+    /// <summary>Makes the grid stronger or fainter in both views; the map keeps it for next time.</summary>
+    public void SetGridLevel(int level)
+    {
+        if (_mapInfo == null) return;
+        var style = new GridStyle(level);
+        if (style.Level == _mapInfo.GridLevel) return;
+        _mapInfo.GridLevel = style.Level;
+        OnMessage?.Invoke(new GridStyleMessage(style));
+        OnRectUpdated?.Invoke(RectangleF.Empty);
+        MarkDirty();
     }
 
     /// <summary>Zooms the players' view; the map opens with that zoom next time.</summary>
@@ -406,6 +419,7 @@ public class GmMap : IDisposable
     {
         OnMessage?.Invoke(new GridDataMessage(_mapInfo.OffsetX, _mapInfo.OffsetY, _mapInfo.CellSize));
         OnMessage?.Invoke(new GridVisibilityMessage(_showGrid));
+        OnMessage?.Invoke(new GridStyleMessage(new GridStyle(_mapInfo.GridLevel)));
         MarkDirty();
     }
 

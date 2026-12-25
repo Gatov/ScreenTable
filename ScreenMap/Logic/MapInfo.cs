@@ -24,6 +24,8 @@ public class MapInfo
     [DataMember]
     public float PlayerZoom { get; set; } = 1;
     [DataMember]
+    public int GridLevel { get; set; } = GridStyle.DefaultLevel;
+    [DataMember]
     public List<Operation> History { get; set; } = new();
 
     [DataMember]

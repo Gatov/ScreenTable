@@ -55,6 +55,8 @@ namespace ScreenMap
             barCheckItemCalibrate = new DevExpress.XtraBars.BarCheckItem();
             barCheckItemMarks = new DevExpress.XtraBars.BarCheckItem();
             barCheckItemGrid = new DevExpress.XtraBars.BarCheckItem();
+            barEditItemGridLevel = new DevExpress.XtraBars.BarEditItem();
+            repositoryItemGridLevel = new DevExpress.XtraEditors.Repository.RepositoryItemZoomTrackBar();
             barButtonItemRevealAll = new DevExpress.XtraBars.BarButtonItem();
             barButtonItemShare = new DevExpress.XtraBars.BarButtonItem();
             barCheckItemSecondScreen = new DevExpress.XtraBars.BarCheckItem();
@@ -75,6 +77,7 @@ namespace ScreenMap
             xtraScrollableControl1 = new ScrollableContainer();
             ((System.ComponentModel.ISupportInitialize)barManager1).BeginInit();
             ((System.ComponentModel.ISupportInitialize)repositoryItemSpinEditMinis).BeginInit();
+            ((System.ComponentModel.ISupportInitialize)repositoryItemGridLevel).BeginInit();
             xtraScrollableControl1.SuspendLayout();
             SuspendLayout();
             // 
@@ -98,9 +101,9 @@ namespace ScreenMap
             barManager1.DockControls.Add(barDockControlLeft);
             barManager1.DockControls.Add(barDockControlRight);
             barManager1.Form = this;
-            barManager1.Items.AddRange(new DevExpress.XtraBars.BarItem[] { barCheckItemCalibrate, barButtonItemSave, barListItemBrushes, barCheckItemMarks, barStaticItemHint, barCheckItemGrid, barButtonItemShare, barButtonItemCamera, barButtonItemPreview, barStaticItemCameraStatus, barEditItemMinis, barButtonItemAutoSensitivity, barButtonItemCalibrateLens, barButtonItemRevealAll, barCheckItemSecondScreen, barButtonItemOpen, barButtonItemUndo, barButtonItemRedo, barCheckItemPlayerWindow });
-            barManager1.MaxItemId = 22;
-            barManager1.RepositoryItems.AddRange(new DevExpress.XtraEditors.Repository.RepositoryItem[] { repositoryItemSpinEditMinis });
+            barManager1.Items.AddRange(new DevExpress.XtraBars.BarItem[] { barCheckItemCalibrate, barButtonItemSave, barListItemBrushes, barCheckItemMarks, barStaticItemHint, barCheckItemGrid, barButtonItemShare, barButtonItemCamera, barButtonItemPreview, barStaticItemCameraStatus, barEditItemMinis, barButtonItemAutoSensitivity, barButtonItemCalibrateLens, barButtonItemRevealAll, barCheckItemSecondScreen, barButtonItemOpen, barButtonItemUndo, barButtonItemRedo, barCheckItemPlayerWindow, barEditItemGridLevel });
+            barManager1.MaxItemId = 23;
+            barManager1.RepositoryItems.AddRange(new DevExpress.XtraEditors.Repository.RepositoryItem[] { repositoryItemSpinEditMinis, repositoryItemGridLevel });
             barManager1.StatusBar = bar3;
             // 
             // bar1
@@ -109,7 +112,7 @@ namespace ScreenMap
             bar1.DockCol = 0;
             bar1.DockRow = 0;
             bar1.DockStyle = DevExpress.XtraBars.BarDockStyle.Top;
-            bar1.LinksPersistInfo.AddRange(new DevExpress.XtraBars.LinkPersistInfo[] { new DevExpress.XtraBars.LinkPersistInfo(barButtonItemOpen), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemSave), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemUndo, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemRedo), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemCalibrate, true), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemMarks), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemGrid, true), new DevExpress.XtraBars.LinkPersistInfo(barListItemBrushes, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemRevealAll), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemShare, true), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemPlayerWindow), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemSecondScreen), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemCamera, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemPreview), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemAutoSensitivity), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemCalibrateLens), new DevExpress.XtraBars.LinkPersistInfo(barEditItemMinis, true) });
+            bar1.LinksPersistInfo.AddRange(new DevExpress.XtraBars.LinkPersistInfo[] { new DevExpress.XtraBars.LinkPersistInfo(barButtonItemOpen), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemSave), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemUndo, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemRedo), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemCalibrate, true), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemMarks), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemGrid, true), new DevExpress.XtraBars.LinkPersistInfo(barEditItemGridLevel), new DevExpress.XtraBars.LinkPersistInfo(barListItemBrushes, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemRevealAll), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemShare, true), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemPlayerWindow), new DevExpress.XtraBars.LinkPersistInfo(barCheckItemSecondScreen), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemCamera, true), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemPreview), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemAutoSensitivity), new DevExpress.XtraBars.LinkPersistInfo(barButtonItemCalibrateLens), new DevExpress.XtraBars.LinkPersistInfo(barEditItemMinis, true) });
             bar1.Text = "Tools";
             // 
             // barButtonItemSave
@@ -187,6 +190,20 @@ namespace ScreenMap
             barCheckItemGrid.Name = "barCheckItemGrid";
             barCheckItemGrid.Checked = true;
             barCheckItemGrid.CheckedChanged += barCheckItemGrid_CheckedChanged;
+            //
+            // barEditItemGridLevel
+            //
+            barEditItemGridLevel.Caption = "Grid strength";
+            barEditItemGridLevel.Edit = repositoryItemGridLevel;
+            barEditItemGridLevel.EditWidth = 120;
+            barEditItemGridLevel.Id = 22;
+            barEditItemGridLevel.Name = "barEditItemGridLevel";
+            //
+            // repositoryItemGridLevel
+            //
+            repositoryItemGridLevel.Name = "repositoryItemGridLevel";
+            repositoryItemGridLevel.EditValueChanged += repositoryItemGridLevel_EditValueChanged;
+            repositoryItemGridLevel.MouseUp += repositoryItemGridLevel_MouseUp;
             //
             // barButtonItemRevealAll
             //
@@ -354,6 +371,7 @@ namespace ScreenMap
             Text = "GM View";
             ((System.ComponentModel.ISupportInitialize)barManager1).EndInit();
             ((System.ComponentModel.ISupportInitialize)repositoryItemSpinEditMinis).EndInit();
+            ((System.ComponentModel.ISupportInitialize)repositoryItemGridLevel).EndInit();
             xtraScrollableControl1.ResumeLayout(false);
             ResumeLayout(false);
             PerformLayout();
@@ -380,6 +398,8 @@ namespace ScreenMap
         private DevExpress.XtraBars.BarCheckItem barCheckItemMarks;
         private DevExpress.XtraBars.BarStaticItem barStaticItemHint;
         private DevExpress.XtraBars.BarCheckItem barCheckItemGrid;
+        private DevExpress.XtraBars.BarEditItem barEditItemGridLevel;
+        private DevExpress.XtraEditors.Repository.RepositoryItemZoomTrackBar repositoryItemGridLevel;
         private DevExpress.XtraBars.BarButtonItem barButtonItemRevealAll;
         private DevExpress.XtraBars.BarButtonItem barButtonItemShare;
         private DevExpress.XtraBars.BarCheckItem barCheckItemSecondScreen;
