@@ -6,7 +6,7 @@ using ScreenMap.Logic;
 
 namespace ScreenTable.Tools;
 
-public class ToolCalibrate : ITool, IKeyTool
+public class ToolCalibrate : ITool, IKeyTool, ILensTool
 {
     private readonly GmMap _map;
     //private MapInfo _doc;
@@ -19,6 +19,9 @@ public class ToolCalibrate : ITool, IKeyTool
     private PointF _calibrationCurrent;
     private bool _inSelection = false;
     private float _calibrationCells = 8;
+
+    // Follows the mouse, and the corner that moves while the square is resized without it.
+    public PointF? LensTarget { get; set; }
 
     public ToolCalibrate(GmMap map)
     {
@@ -47,6 +50,7 @@ public class ToolCalibrate : ITool, IKeyTool
 
     public void OnMouseMove(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
     {
+        LensTarget = unscaledPos;
         if (_inSelection)
         {
             _calibrationCurrent = unscaledPos;
@@ -83,6 +87,7 @@ public class ToolCalibrate : ITool, IKeyTool
             _calibrationCurrent = new PointF(
                 _calibrationStart.X + Math.Sign(_calibrationCurrent.X - _calibrationStart.X) * size,
                 _calibrationStart.Y + Math.Sign(_calibrationCurrent.Y - _calibrationStart.Y) * size);
+            if (pixels != 0) LensTarget = _calibrationCurrent;
         }
         ApplySelection();
     }
