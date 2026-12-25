@@ -4,7 +4,9 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
+using DevExpress.Utils;
 using DevExpress.XtraBars;
+using DevExpress.XtraEditors;
 using Microsoft.Win32;
 using ScreenMap.Controls;
 using ScreenMap.Forms;
@@ -125,6 +127,15 @@ namespace ScreenMap
             ToolbarIcons.Apply(barListItemBrushes, "brush");
             ToolbarIcons.Apply(barCheckItemGrid, "grid", "Grid (G)",
                 "Show or hide the grid on the map");
+            // No icon: it belongs to the Grid button on its left.
+            barEditItemGridLevel.PaintStyle = BarItemPaintStyle.CaptionInMenu;
+            var gridTip = new SuperToolTip();
+            gridTip.Items.AddTitle("Grid strength (- and +)");
+            gridTip.Items.Add("Makes the grid lines more opaque\nand, once they are solid, thicker");
+            barEditItemGridLevel.SuperTip = gridTip;
+            repositoryItemGridLevel.Minimum = GridStyle.MinLevel;
+            repositoryItemGridLevel.Maximum = GridStyle.MaxLevel;
+            barEditItemGridLevel.EditValue = GridStyle.DefaultLevel;
             ToolbarIcons.Apply(barButtonItemRevealAll, "reveal-all", "Reveal all",
                 "Show the whole map to the players");
             ToolbarIcons.Apply(barButtonItemShare, "share", "Share",
@@ -147,7 +158,7 @@ namespace ScreenMap
             // Wide enough to show the whole toolbar. Set here because the designer size is limited
             // to the screen before it is scaled down.
             ClientSize = new Size(
-                Math.Min(LogicalToDeviceUnits(1400), Screen.FromControl(this).WorkingArea.Width), ClientSize.Height);
+                Math.Min(LogicalToDeviceUnits(1530), Screen.FromControl(this).WorkingArea.Width), ClientSize.Height);
         }
 
         // These act on the open map; sharing and camera setup work without one.
@@ -161,6 +172,15 @@ namespace ScreenMap
             barListItemBrushes.Enabled = hasMap;
             barButtonItemRevealAll.Enabled = hasMap;
             barButtonItemAutoSensitivity.Enabled = hasMap;
+            UpdateGridSlider();
+        }
+
+        private void UpdateGridSlider()
+        {
+            // Also off while the grid is hidden, when a change could not be seen.
+            barEditItemGridLevel.Enabled = gmMapView1.Map.Info != null && barCheckItemGrid.Checked;
+            if (gmMapView1.Map.Info == null) return;
+            barEditItemGridLevel.EditValue = new GridStyle(gmMapView1.Map.Info.GridLevel).Level;
         }
 
         private void UpdateUndoButtons()
@@ -182,6 +202,11 @@ namespace ScreenMap
             {
                 case Keys.G: return Click(barCheckItemGrid);
                 case Keys.M: return Click(barCheckItemMarks);
+                case Keys.OemMinus:
+                case Keys.Subtract: return StepGridLevel(-1);
+                case Keys.Oemplus: // with or without Shift
+                case Keys.Oemplus | Keys.Shift:
+                case Keys.Add: return StepGridLevel(1);
                 case Keys.OemOpenBrackets: return StepBrush(-1);
                 case Keys.OemCloseBrackets: return StepBrush(1);
                 default: return false;
@@ -495,6 +520,28 @@ namespace ScreenMap
         private void barCheckItemGrid_CheckedChanged(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             gmMapView1.SetGridVisible(barCheckItemGrid.Checked);
+            UpdateGridSlider();
+        }
+
+        // Raised by the slider itself, so the grid changes during the drag and not only after it.
+        private void repositoryItemGridLevel_EditValueChanged(object sender, EventArgs e)
+        {
+            if (sender is ZoomTrackBarControl { EditValue: int level })
+                gmMapView1.SetGridLevel(level);
+        }
+
+        // The slider would keep the focus after a drag and swallow the next shortcut key.
+        private void repositoryItemGridLevel_MouseUp(object sender, MouseEventArgs e) =>
+            BeginInvoke(() => barManager1.ActiveEditItemLink?.CloseEditor());
+
+        private bool StepGridLevel(int step)
+        {
+            if (barEditItemGridLevel.Enabled)
+            {
+                gmMapView1.SetGridLevel(gmMapView1.Map.Info.GridLevel + step);
+                UpdateGridSlider();
+            }
+            return true;
         }
 
         private async void barButtonItemShare_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)

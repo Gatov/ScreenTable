@@ -22,13 +22,13 @@ public class PlayersMap : IDisposable
     private float _zoomFactor = 1; 
     private bool _updateRect = false;
     private PointF _centerUnscaled = new PointF(200,200);
-    private readonly Color _gridColor = Color.FromArgb(128,Color.Yellow);
     private float _lastDpiX = 90;
     private float _lastDpiY = 90;
     private SizeF _lastClientSize = new SizeF(100,100);
     private RectangleF _publishedViewArea;
     private Color _fogOfWar = Color.Tan;
     private bool _showGrid = true;
+    private GridStyle _gridStyle = new(GridStyle.DefaultLevel);
 
     private DetectionStore _detectionStore;
     private Func<bool> _showFigurines;
@@ -200,14 +200,15 @@ public class PlayersMap : IDisposable
         }
         if (_showGrid && _mapInfo.CellSize > 0)
         {
-            using (var pen = new Pen(_gridColor, Math.Min(1.5f, 3f / zoomY)))
+            // A thick line can reach into the view from just outside it.
+            using (var pen = new Pen(_gridStyle.Color, Math.Min(1.5f, 3f / zoomY) * _gridStyle.Thickness))
             {
-                for (float i = _mapInfo.OffsetX; i < rectInOriginal.X + rectInOriginal.Width; i += _mapInfo.CellSize)
+                for (float i = _mapInfo.OffsetX; i < rectInOriginal.X + rectInOriginal.Width + pen.Width; i += _mapInfo.CellSize)
                     g.DrawLine(pen, i, rectInOriginal.Y, i, rectInOriginal.Y + rectInOriginal.Height);
             }
-            using (var pen = new Pen(_gridColor, Math.Min(1.5f, 3f / zoomX)))
+            using (var pen = new Pen(_gridStyle.Color, Math.Min(1.5f, 3f / zoomX) * _gridStyle.Thickness))
             {
-                for (float i = _mapInfo.OffsetY; i < rectInOriginal.Y + rectInOriginal.Height; i += _mapInfo.CellSize)
+                for (float i = _mapInfo.OffsetY; i < rectInOriginal.Y + rectInOriginal.Height + pen.Width; i += _mapInfo.CellSize)
                     g.DrawLine(pen, rectInOriginal.X, i, rectInOriginal.X + rectInOriginal.Width, i);
             }
         }
@@ -310,6 +311,12 @@ public class PlayersMap : IDisposable
     public void SetGridVisible(bool show)
     {
         _showGrid = show;
+        NotifyUpdate();
+    }
+
+    public void SetGridStyle(GridStyle style)
+    {
+        _gridStyle = style;
         NotifyUpdate();
     }
 

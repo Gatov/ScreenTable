@@ -103,3 +103,13 @@ public class GridVisibilityMessage : MapMessage
     }
 }
 
+public class GridStyleMessage : MapMessage
+{
+    public GridStyle Style { get; }
+
+    public GridStyleMessage(GridStyle style)
+    {
+        Style = style;
+    }
+}
+

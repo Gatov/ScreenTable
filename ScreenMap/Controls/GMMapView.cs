@@ -404,6 +404,12 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         Invalidate();
     }
 
+    public void SetGridLevel(int level)
+    {
+        _map.SetGridLevel(level);
+        Invalidate();
+    }
+
     public void RevealAll()
     {
         _map.RevealAll();
