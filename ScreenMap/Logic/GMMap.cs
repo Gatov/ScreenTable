@@ -371,6 +371,17 @@ public class GmMap : IDisposable
         }
     }
 
+    /// <summary>Draws the bare map picture inside the area, enlarged, with the area's corner at the location.</summary>
+    public void DrawImagePart(Graphics g, Rectangle area, Point location, int scale)
+    {
+        if (_scaledImage == null) return;
+        var part = Rectangle.Intersect(area, MapBounds);
+        if (part.IsEmpty) return;
+        var target = new Rectangle(location.X + (part.X - area.X) * scale, location.Y + (part.Y - area.Y) * scale,
+            part.Width * scale, part.Height * scale);
+        g.DrawImage(_scaledImage, target, part, GraphicsUnit.Pixel);
+    }
+
     public void SetGridVisible(bool show)
     {
         _showGrid = show;

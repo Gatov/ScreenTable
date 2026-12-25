@@ -21,3 +21,10 @@ public interface IKeyTool
 {
     void OnKeyDown(KeyEventArgs e);
 }
+
+/// <summary>A tool that picks exact map pixels, so the view shows a magnifier.</summary>
+public interface ILensTool
+{
+    /// <summary>The map point to magnify; null shows no lens. The view clears it when the mouse leaves.</summary>
+    PointF? LensTarget { get; set; }
+}

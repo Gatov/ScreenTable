@@ -35,6 +35,10 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     private Point _panStartMouse; // on the screen, because the control itself moves
     private Point _panStartScroll;
 
+    private const int LensScale = 6; // screen pixels per map pixel, before DPI scaling
+    private const int LensGap = 24; // between the lens and the mouse
+    private Rectangle _paintedLens;
+
     public event Action<ITool> ToolChange;
 
     private DetectionStore _detectionStore;
@@ -72,6 +76,9 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         MouseUp += OnMouseUp;
         MouseWheel += OnMouseWheel;
         KeyDown += OnKeyDown;
+        MouseLeave += (_, _) => HideLens();
+        // Scrolling moves the painted lens with the map.
+        Move += (_, _) => { if (!_paintedLens.IsEmpty) Invalidate(); };
             
         DragOver += (_, args) =>
         {
@@ -139,6 +146,51 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         UpdatePanMode();
     }
 
+    // Where the lens belongs now, in this control; empty when there is none.
+    private Rectangle GetLensBounds()
+    {
+        // While Alt is held the map is being moved, not measured.
+        if (_panReady || _panning || _currentTool is not ILensTool { LensTarget: { } target }) return Rectangle.Empty;
+        int scale = LogicalToDeviceUnits(LensScale);
+        if (_currentGmZoom >= scale) return Rectangle.Empty; // the map itself is as large already
+        return MagnifierLens.Place(Point.Round(TranslateToScaledPoint(target)),
+            scale * MagnifierLens.PixelsAcross, LogicalToDeviceUnits(LensGap), GetVisibleArea());
+    }
+
+    private Rectangle GetVisibleArea()
+    {
+        if (Parent is not { } parent) return ClientRectangle;
+        // DisplayRectangle would be the whole scrolled content.
+        return Rectangle.Intersect(ClientRectangle, RectangleToClient(parent.RectangleToScreen(parent.ClientRectangle)));
+    }
+
+    private void DrawLens(Graphics g)
+    {
+        _paintedLens = GetLensBounds();
+        if (_paintedLens.IsEmpty) return;
+        var target = Point.Round(((ILensTool)_currentTool).LensTarget!.Value);
+        var state = g.Save();
+        g.ScaleTransform(1 / _currentGmZoom, 1 / _currentGmZoom); // the lens is measured in screen pixels
+        MagnifierLens.Draw(g, _map, target, _paintedLens);
+        g.Restore(state);
+    }
+
+    // Repaints the lens where it was and where it is now.
+    private void InvalidateLens()
+    {
+        var bounds = GetLensBounds();
+        if (bounds == _paintedLens && bounds.IsEmpty) return;
+        if (!_paintedLens.IsEmpty) Invalidate(Rectangle.Inflate(_paintedLens, 1, 1));
+        if (!bounds.IsEmpty) Invalidate(Rectangle.Inflate(bounds, 1, 1));
+    }
+
+    private void HideLens()
+    {
+        if (_currentTool is not ILensTool tool) return;
+        tool.LensTarget = null;
+        InvalidateLens();
+    }
+
     private void OnMouseWheel(object sender, MouseEventArgs e)
     {
         if(_map == null) return;
@@ -178,6 +230,7 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         if (_currentTool != null)
         {
             _currentTool.OnMouseMove(unscaledPoint,e.Button, ModifierKeys);
+            InvalidateLens();
             return;
         }
     }
@@ -213,6 +266,7 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         if (_currentTool != null && !(_panReady && _currentTool is DefaultTool)) // the hand replaces the brush
             _currentTool.OnPaint(g.Graphics, TranslateToUnscaledPoint(PointToClient(MousePosition)));
         DrawDetectionOverlay(g.Graphics);
+        DrawLens(g.Graphics);
     }
     private void OnDragDrop(object sender, DragEventArgs e)
     {
