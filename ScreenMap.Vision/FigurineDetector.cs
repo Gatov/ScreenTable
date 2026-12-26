@@ -55,6 +55,13 @@ public sealed class FigurineDetector : IDisposable
     private const double MinSeeThroughMatch = 0.6;
     // How far the filmed map may be off, in pixels, when its detail is compared.
     private const int DetailShiftPx = 4;
+    // The map counts as hidden where its detail matches the filmed one less than this, in a square of
+    // this many pixels around the place. It must have some detail there (0-255) to tell.
+    private const double MaxHiddenMatch = 0.5;
+    private const int HiddenMapWindowPx = 15;
+    private const double MinMapDetail = 2;
+    // How far, in cells, a mini can continue past the part whose color gave it away.
+    private const float HiddenReachCells = 1.5f;
 
     /// <summary>Min blob size in pixels — used only on the no-grid fallback (see
     /// <see cref="PixelsPerCell"/>).</summary>
@@ -259,6 +266,10 @@ public sealed class FigurineDetector : IDisposable
             RetrievalModes.External, ContourApproximationModes.ApproxSimple);
         LastContourCount = contours.Length;
         contours = CompleteOutlines(contours, refCenters.Values, fiducialHalf, openKernel, closeKernel);
+        var wholeMinis = PixelsPerCell > 0
+            ? AddPartsThatHideTheMap(contours, refCenters.Values, fiducialHalf) : contours;
+        var blobs = wholeMinis.SelectMany((whole, i) =>
+            SplitNeighbors(new[] { whole }).Select(blob => (blob, found: contours[i], extended: whole != contours[i])));
 
         double totalConf = 0;
 
@@ -266,7 +277,7 @@ public sealed class FigurineDetector : IDisposable
         // the score-ranked cap reorders them.
         // The outlines (hull points) are kept to find where each mini stands once fragments are merged.
         var candidates = new List<(FigurineDetection det, double rawRadius, double fill, OpenCvSharp.Point[] outline)>(contours.Length);
-        foreach (var contour in SplitNeighbors(contours))
+        foreach (var (contour, found, extended) in blobs)
         {
             // Apply Convex Hull to convert half-moon/crescent shadows into solid shapes
             var hull = Cv2.ConvexHull(contour);
@@ -275,8 +286,14 @@ public sealed class FigurineDetector : IDisposable
             float rawRadius = radius;
             double area = Cv2.ContourArea(hull);
             double fill = radius > 0 ? area / (Math.PI * radius * radius) : 0;
-            float score = MeanColorDistanceV2(hull);
+            // Added parts look like the map, so they say nothing about how sure the find is, and a white one
+            // would pass for glare. Then the part that was found by its color decides, also about the size.
+            var judged = extended ? Cv2.ConvexHull(found) : hull;
+            float score = MeanColorDistanceV2(judged);
+            if (extended && MapShowsThrough(hull)) score -= 1000;
             double cells = PixelsPerCell > 0 ? 2.0 * radius / PixelsPerCell : 0;
+            Cv2.MinEnclosingCircle(judged, out _, out float judgedRadius);
+            bool tooLarge = PixelsPerCell > 0 && 2.0 * judgedRadius / PixelsPerCell > MaxObjectCells;
 
             totalConf += Math.Abs(score) * area;
 
@@ -285,7 +302,7 @@ public sealed class FigurineDetector : IDisposable
                 string dropReason = "Kept";
                 if (score < 0) dropReason = "Glare";
                 else if (MinFillRatio > 0 && fill < MinFillRatio) dropReason = "LowFill";
-                else if (PixelsPerCell > 0 && (cells < MinObjectCells || cells > MaxObjectCells)) dropReason = $"SizeCells (min={MinObjectCells:F2})";
+                else if (PixelsPerCell > 0 && (cells < MinObjectCells || tooLarge)) dropReason = $"SizeCells (min={MinObjectCells:F2})";
                 else if (PixelsPerCell <= 0 && Cv2.ContourArea(hull) < MinBlobAreaPx) dropReason = "AreaPx";
                 
                 Console.Error.WriteLine($"    [Diag] Blob at {center.X:F0},{center.Y:F0} | radius={rawRadius:F1} (cells={cells:F2}) | fill={fill:F2} | score={score:F0} | action={dropReason}");
@@ -300,7 +317,7 @@ public sealed class FigurineDetector : IDisposable
             {
                 // Grid scale known. Object size is measured as DIAMETER in cells (a mini occupies
                 // ~one grid square == one cell across). Drop anything outside the size band.
-                if (cells < MinObjectCells || cells > MaxObjectCells) continue;
+                if (cells < MinObjectCells || tooLarge) continue;
             }
             else
             {
@@ -508,6 +525,145 @@ public sealed class FigurineDetector : IDisposable
         Cv2.FindContours(found, out var completed, out _,
             RetrievalModes.External, ContourApproximationModes.ApproxSimple);
         return completed;
+    }
+
+    /// <summary>Parts of a mini can have the same color as the map under them, like a white mini on a pale
+    /// floor. They still hide the map's detail, so this adds the places right beside each blob where that
+    /// detail is missing. It only completes blobs and never adds new ones: the result matches
+    /// <paramref name="minis"/> one to one, with the same array for a blob that was already whole.</summary>
+    private OpenCvSharp.Point[][] AddPartsThatHideTheMap(OpenCvSharp.Point[][] minis,
+        IEnumerable<Point2f> fiducials, int fiducialHalf)
+    {
+        int reach = (int)(HiddenReachCells * PixelsPerCell);
+        // Narrower strips are only the rim that the comparison window adds around a mini.
+        int smallest = Math.Max(7, (int)(0.4f * PixelsPerCell)) | 1;
+        using var partKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(smallest, smallest));
+        using var touchKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(9, 9));
+        var result = new OpenCvSharp.Point[minis.Length][];
+        for (int i = 0; i < minis.Length; i++)
+        {
+            result[i] = minis[i];
+            var box = Cv2.BoundingRect(minis[i]);
+            box.Inflate(reach, reach);
+            // The bezel around the picture hides nothing, but it does not match the map either.
+            box = box.Intersect(new Rect(10, 10, _warped.Cols - 20, _warped.Rows - 20));
+            if (box.Width <= 0 || box.Height <= 0) continue;
+
+            using var hidden = HiddenMap(box);
+            // The view and the screen can show the fiducials in different sizes.
+            MaskAround(hidden, fiducials.Select(c => new Point2f(c.X - box.X, c.Y - box.Y)),
+                fiducialHalf + HiddenMapWindowPx / 2);
+            using var mini = DistanceTo(new[] { minis[i] }, box);
+            using var others = DistanceTo(minis.Where((_, other) => other != i).ToArray(), box);
+            for (int y = 0; y < box.Height; y++)
+                for (int x = 0; x < box.Width; x++)
+                {
+                    float distance = mini.At<float>(y, x);
+                    // Between two minis, each gets the side closer to it. A reflection hides the map too.
+                    if (distance == 0 || distance > reach || distance >= others.At<float>(y, x)
+                        || ReflectsLight(box.X + x, box.Y + y)) hidden.Set(y, x, (byte)0);
+                }
+            // Here and there a mini resembles the map by chance.
+            Cv2.MorphologyEx(hidden, hidden, MorphTypes.Close, touchKernel);
+            Cv2.MorphologyEx(hidden, hidden, MorphTypes.Open, partKernel);
+
+            using var whole = new Mat(box.Height, box.Width, MatType.CV_8UC1, Scalar.Black);
+            Cv2.FillPoly(whole, new[] { Array.ConvertAll(minis[i], p => p - box.Location) }, Scalar.White);
+            using var touching = new Mat();
+            Cv2.Dilate(whole, touching, touchKernel);
+            Cv2.FindContours(hidden, out var parts, out _, RetrievalModes.External, ContourApproximationModes.ApproxNone);
+            var added = Array.FindAll(parts, part => Array.Exists(part, p => touching.At<byte>(p.Y, p.X) != 0));
+            if (added.Length == 0) continue;
+
+            Cv2.FillPoly(whole, added, Scalar.White);
+            Cv2.MorphologyEx(whole, whole, MorphTypes.Close, touchKernel);
+            Cv2.FindContours(whole, out var outlines, out _, RetrievalModes.External, ContourApproximationModes.ApproxSimple);
+            var largest = outlines.MaxBy(o => Cv2.ContourArea(o));
+            result[i] = Array.ConvertAll(largest, p => p + box.Location);
+        }
+        return result;
+    }
+
+    private bool ReflectsLight(int x, int y)
+    {
+        if (_measuredLight == null) return false;
+        var light = _measuredLight.At<Vec3b>(y, x);
+        return Math.Max(light.Item0, Math.Max(light.Item1, light.Item2)) >= GlareMap.WeakestReflection;
+    }
+
+    /// <summary>For each pixel of the box, the distance to the nearest of the shapes: zero inside them,
+    /// very large when there are none.</summary>
+    private static Mat DistanceTo(OpenCvSharp.Point[][] shapes, Rect box)
+    {
+        var distance = new Mat(box.Height, box.Width, MatType.CV_32FC1, new Scalar(float.MaxValue));
+        using var outside = new Mat(box.Height, box.Width, MatType.CV_8UC1, Scalar.White);
+        foreach (var shape in shapes)
+            Cv2.FillPoly(outside, new[] { Array.ConvertAll(shape, p => p - box.Location) }, Scalar.Black);
+        if (Cv2.CountNonZero(outside) < box.Width * box.Height)
+            Cv2.DistanceTransform(outside, distance, DistanceTypes.L2, DistanceTransformMasks.Precise);
+        return distance;
+    }
+
+    /// <summary>White where the map has detail that the camera does not see.</summary>
+    private Mat HiddenMap(Rect box)
+    {
+        // Room for the comparison window and for the shifts.
+        const int margin = HiddenMapWindowPx / 2 + DetailShiftPx;
+        using var filmedPadded = new Mat();
+        using var mapPadded = new Mat();
+        Cv2.CopyMakeBorder(_filmedDetail, filmedPadded, margin, margin, margin, margin, BorderTypes.Replicate);
+        Cv2.CopyMakeBorder(_mapDetail, mapPadded, margin, margin, margin, margin, BorderTypes.Replicate);
+        var around = new Rect(box.X, box.Y, box.Width + 2 * margin, box.Height + 2 * margin);
+        using var filmed = new Mat(filmedPadded, around);
+        using var map = new Mat(mapPadded, around);
+
+        Mat WindowMean(Mat m)
+        {
+            var mean = new Mat();
+            Cv2.BoxFilter(m, mean, MatType.CV_32F, new OpenCvSharp.Size(HiddenMapWindowPx, HiddenMapWindowPx));
+            return mean;
+        }
+        Mat MeanProduct(Mat a, Mat b)
+        {
+            using var product = new Mat();
+            Cv2.Multiply(a, b, product);
+            return WindowMean(product);
+        }
+
+        var inner = new Rect(margin, margin, box.Width, box.Height);
+        using var filmedEnergy = MeanProduct(filmed, filmed);
+        using var mapEnergy = MeanProduct(map, map);
+        using var best = new Mat(box.Height, box.Width, MatType.CV_32FC1, new Scalar(-1));
+        for (int dy = -DetailShiftPx; dy <= DetailShiftPx; dy++)
+            for (int dx = -DetailShiftPx; dx <= DetailShiftPx; dx++)
+            {
+                if (dx * dx + dy * dy > DetailShiftPx * DetailShiftPx + 1) continue;
+                using var move = new Mat(2, 3, MatType.CV_64FC1, Scalar.All(0));
+                move.Set(0, 0, 1.0);
+                move.Set(1, 1, 1.0);
+                move.Set(0, 2, (double)dx);
+                move.Set(1, 2, (double)dy);
+                using var shifted = new Mat();
+                using var shiftedEnergy = new Mat();
+                Cv2.WarpAffine(map, shifted, move, map.Size(), InterpolationFlags.Nearest);
+                Cv2.WarpAffine(mapEnergy, shiftedEnergy, move, map.Size(), InterpolationFlags.Nearest);
+                using var common = MeanProduct(filmed, shifted);
+                using var scale = new Mat();
+                Cv2.Multiply(filmedEnergy, shiftedEnergy, scale);
+                Cv2.Sqrt(scale, scale);
+                Cv2.Max(scale, new Scalar(1), scale); // both nearly flat: no match either way
+                Cv2.Divide(common, scale, common);
+                using var match = new Mat(common, inner);
+                Cv2.Max(best, match, best);
+            }
+
+        var hidden = new Mat();
+        Cv2.Compare(best, new Scalar(MaxHiddenMatch), hidden, CmpType.LT);
+        using var hasDetail = new Mat();
+        using var mapEnergyInner = new Mat(mapEnergy, inner);
+        Cv2.Compare(mapEnergyInner, new Scalar(MinMapDetail * MinMapDetail), hasDetail, CmpType.GE);
+        Cv2.BitwiseAnd(hidden, hasDetail, hidden);
+        return hidden;
     }
 
     private static bool TouchesMarker(OpenCvSharp.Point[] hull, IEnumerable<Point2f> fiducials, int fiducialHalf)

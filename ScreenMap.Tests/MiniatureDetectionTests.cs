@@ -126,26 +126,50 @@ public class MiniatureDetectionTests
         }
     }
 
-    // The camera films the pink and violet marks much more vividly than they are drawn. At the wall below
-    // the cube, that difference alone has the size and strength of a mini, but the map is still visible.
-    [Test]
-    public void VividMarks_ThatTheMapShowsThrough_AreNotReported()
+    private static FigurineDetection[] DetectOnPaintedMarks(string file, int expectedCount)
     {
-        var (frame, view) = Load("PaintedMarks", "frame-1.jpg", "view-1.png");
+        var (frame, view) = Load("PaintedMarks", file, "view-1.png");
         using var _ = frame;
         using var __ = view;
         using var detector = new FigurineDetector
         {
             PixelsPerCell = 36, MinObjectCells = 0.8, DiffThreshold = 40, ScreenSize = new SizeF(5120, 2880),
-            ExpectedCount = 100, // no guessing of the count, which hides the false one in some frames
+            ExpectedCount = expectedCount,
             LensDistortionK1 = 0.45784, LensDistortionK2 = -1.60531,
             LensCenterXFrac = 0.51155, LensCenterYFrac = 0.49059
         };
-
         detector.Detect(frame, view, out var dets);
+        return dets;
+    }
+
+    // A white bear on a pale base stands on a pale stone floor. Only its shaded side has a color that
+    // differs enough from the floor. Edges of the base measured by eye on the aligned frame.
+    [TestCase("frame-1.jpg")]
+    [TestCase("frame-2.jpg")]
+    [TestCase("frame-3.jpg")]
+    public void PaleMiniOnAPaleFloor_IsSeenWhole(string file)
+    {
+        var dets = DetectOnPaintedMarks(file, expectedCount: 0); // it must also be strong enough to count
+
+        var bear = dets.MinBy(d => System.Math.Abs(d.PictureArea.X + d.PictureArea.Width / 2 - 709)
+                                   + System.Math.Abs(d.PictureArea.Y + d.PictureArea.Height / 2 - 340));
+        float radius = bear.PictureArea.Width / 2;
+        var middle = new PointF(bear.PictureArea.X + radius, bear.PictureArea.Y + radius);
+        foreach (var (x, y, edge) in new[] { (709, 370, "rear"), (679, 340, "left"), (740, 340, "right") })
+            Assert.That(System.Math.Sqrt((x - middle.X) * (x - middle.X) + (y - middle.Y) * (y - middle.Y)),
+                Is.LessThanOrEqualTo(radius), $"the {edge} edge is in the picture at {middle}, radius {radius}");
+    }
+
+    // The camera films the pink and violet marks much more vividly than they are drawn. At the wall below
+    // the cube, that difference alone has the size and strength of a mini, but the map is still visible.
+    [Test]
+    public void VividMarks_ThatTheMapShowsThrough_AreNotReported()
+    {
+        // No guessing of the count, which hides the false one in some frames.
+        var dets = DetectOnPaintedMarks("frame-1.jpg", expectedCount: 100);
 
         // Measured by eye on the aligned frame. A detection may take in two minis that touch.
-        var minis = new[] { (100, 244), (166, 296), (404, 318), (551, 364), (706, 284), (781, 250) };
+        var minis = new[] { (100, 244), (166, 296), (404, 318), (551, 364), (706, 303), (781, 250) };
         foreach (var d in dets)
             Assert.That(minis.Any(m => System.Math.Abs(m.Item1 - d.PictureArea.X - d.PictureArea.Width / 2) < 15
                     && System.Math.Abs(m.Item2 - d.PictureArea.Y - d.PictureArea.Height / 2) < 15),
