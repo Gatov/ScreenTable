@@ -284,11 +284,18 @@ public class FigurineDetectionTests
     }
 
     [Test]
-    public void SelectCount_Auto_TiedTopGroup_ThenWeaker_RespectsFloor()
+    public void SelectCount_Auto_TiedTopGroup_ThenMuchWeaker_RespectsFloor()
     {
-        // Top 5 identical (refGap == 0) so any later drop reads as a cliff -> cut at the floor of 5.
-        var scores = new float[] { 90, 90, 90, 90, 90, 80, 70, 60 };
+        var scores = new float[] { 90, 90, 90, 90, 90, 40, 35, 30 };
         Assert.That(FigurineDetector.SelectCount(scores, 0), Is.EqualTo(5));
+    }
+
+    [Test]
+    public void SelectCount_Auto_CloseTopScores_DoNotTurnASmallDropIntoACliff()
+    {
+        // Twelve real objects on one table. The first five are so close that 160 -> 145 looks steep.
+        var scores = new float[] { 189, 185, 175, 172, 172, 166, 160, 160, 160, 145, 132, 89 };
+        Assert.That(FigurineDetector.SelectCount(scores, 0), Is.EqualTo(12));
     }
 
     [Test]

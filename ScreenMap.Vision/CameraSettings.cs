@@ -16,10 +16,10 @@ public class CameraSettings
     /// <summary>No-grid fallback min blob size, in pixels (used when the grid scale is unknown).</summary>
     public int MinBlobAreaPx { get; set; } = 800;
     /// <summary>Smallest object kept and drawn, in grid cells (1 cell = 2.5 cm). Used when the
-    /// map grid scale is known; auto-adjust sets this from the placed token's size.
+    /// map grid scale is known.
     /// Less than one cell by default, because many tokens are a little smaller than their cell.</summary>
     public double MinObjectCells { get; set; } = 0.8;
-    public int DiffThreshold { get; set; } = 70;
+    public int DiffThreshold { get; set; } = 45;
     /// <summary>When true the camera keeps the exposure and white balance it settles on after it
     /// opens, so a brighter or darker map does not change how the minis look.</summary>
     public bool LockExposure { get; set; } = false;

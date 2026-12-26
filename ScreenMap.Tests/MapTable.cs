@@ -34,6 +34,8 @@ internal sealed class MapTable : IDisposable
 
     public PlayersMapView PlayerView => _view;
 
+    public PlayersMap PlayersMap => _controller.PlayersMap;
+
     public Color PlayerPixel()
     {
         using var bmp = PlayerImage();

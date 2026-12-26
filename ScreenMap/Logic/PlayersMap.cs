@@ -148,7 +148,7 @@ public class PlayersMap : IDisposable
         var worldRect = _mapInfo.CellSize > 0
             ? ComputeViewRect(clientSize, g.DpiX, g.DpiY)
             : RectangleF.Empty;
-        RenderToGraphics(g, worldRect, clientSize, includeDetections: false);
+        RenderToGraphics(g, worldRect, clientSize, includeDetections: false, asFilmed: false);
     }
 
     /// <summary>The map rectangle (in unscaled map pixels) currently shown on the player
@@ -170,7 +170,8 @@ public class PlayersMap : IDisposable
     // resolution is decoupled from the map extent, so a low-res snapshot shows exactly the
     // same region as the full-res player screen — essential for the detector to align the
     // warped camera frame against this reference.
-    private void RenderToGraphics(Graphics g, RectangleF worldRect, SizeF outputSize, bool includeDetections)
+    private void RenderToGraphics(Graphics g, RectangleF worldRect, SizeF outputSize, bool includeDetections,
+        bool asFilmed)
     {
         if (_playersImage == null) return;
         if (_mapInfo.CellSize <= 0)
@@ -200,22 +201,49 @@ public class PlayersMap : IDisposable
         }
         if (_showGrid && _mapInfo.CellSize > 0)
         {
-            // A thick line can reach into the view from just outside it.
-            using (var pen = new Pen(_gridStyle.Color, Math.Min(1.5f, 3f / zoomY) * _gridStyle.Thickness))
-            {
-                for (float i = _mapInfo.OffsetX; i < rectInOriginal.X + rectInOriginal.Width + pen.Width; i += _mapInfo.CellSize)
-                    g.DrawLine(pen, i, rectInOriginal.Y, i, rectInOriginal.Y + rectInOriginal.Height);
-            }
-            using (var pen = new Pen(_gridStyle.Color, Math.Min(1.5f, 3f / zoomX) * _gridStyle.Thickness))
-            {
-                for (float i = _mapInfo.OffsetY; i < rectInOriginal.Y + rectInOriginal.Height + pen.Width; i += _mapInfo.CellSize)
-                    g.DrawLine(pen, rectInOriginal.X, i, rectInOriginal.X + rectInOriginal.Width, i);
-            }
+            if (asFilmed) DrawGridAsFilmed(g, rectInOriginal);
+            else DrawGrid(g, rectInOriginal, zoomX, zoomY);
         }
         if (includeDetections) DrawDetectionOverlay(g, zoomX);
         g.ResetTransform();
         DrawCornerFiducials(g, outputSize, ScreenSize);
     }
+
+    private void DrawGrid(Graphics g, RectangleF area, float zoomX, float zoomY)
+    {
+        // A thick line can reach into the view from just outside it.
+        using (var pen = new Pen(_gridStyle.Color, GridLineWidth(zoomY)))
+        {
+            for (float i = _mapInfo.OffsetX; i < area.Right + pen.Width; i += _mapInfo.CellSize)
+                g.DrawLine(pen, i, area.Y, i, area.Bottom);
+        }
+        using (var pen = new Pen(_gridStyle.Color, GridLineWidth(zoomX)))
+        {
+            for (float i = _mapInfo.OffsetY; i < area.Bottom + pen.Width; i += _mapInfo.CellSize)
+                g.DrawLine(pen, area.X, i, area.Right, i);
+        }
+    }
+
+    /// <summary>Draws the grid as a camera sees it on the player screen. The usual line width depends on the
+    /// zoom, so in a much smaller picture the lines would come out too wide. Here they keep their width from
+    /// the screen, and lines thinner than a pixel become fainter, which a pen cannot do.</summary>
+    private void DrawGridAsFilmed(Graphics g, RectangleF area)
+    {
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        using var brush = new SolidBrush(_gridStyle.Color);
+        float width = GridLineWidth(ZoomY);
+        for (float i = _mapInfo.OffsetX; i < area.Right + width; i += _mapInfo.CellSize)
+            g.FillRectangle(brush, i - width / 2, area.Y, width, area.Height);
+        width = GridLineWidth(ZoomX);
+        for (float i = _mapInfo.OffsetY; i < area.Bottom + width; i += _mapInfo.CellSize)
+            g.FillRectangle(brush, area.X, i - width / 2, area.Width, width);
+        g.Restore(state);
+    }
+
+    // In map pixels, for a picture with the given number of pixels per map pixel.
+    private float GridLineWidth(float zoom) => Math.Min(1.5f, 3f / zoom) * _gridStyle.Thickness;
 
     private void DrawDetectionOverlay(Graphics g, float zoomX)
     {
@@ -251,6 +279,7 @@ public class PlayersMap : IDisposable
     private static void DrawCornerFiducials(Graphics g, SizeF outputSize, SizeF screenSize)
         => MarkerRenderer.DrawCornerFiducials(g, outputSize, screenSize);
 
+    /// <param name="includeDetections">False for the picture that the detector compares with the filmed screen.</param>
     public Bitmap RenderSnapshot(Size size, bool includeDetections = true)
     {
         if (_playersImage == null) return null;
@@ -260,7 +289,7 @@ public class PlayersMap : IDisposable
         // Render the SAME map extent the player screen currently shows, scaled into this
         // bitmap — so the detector's reference aligns with the warped camera frame.
         var worldRect = _mapInfo.CellSize > 0 ? LiveViewRect(size) : RectangleF.Empty;
-        RenderToGraphics(g, worldRect, size, includeDetections);
+        RenderToGraphics(g, worldRect, size, includeDetections, asFilmed: !includeDetections);
         return bitmap;
     }
 
@@ -309,6 +338,17 @@ public class PlayersMap : IDisposable
         float zx = snapshotSize.Width / worldRect.Width;
         float zy = snapshotSize.Height / worldRect.Height;
         return (zx * _mapInfo.CellSize, zy * _mapInfo.CellSize);
+    }
+
+    /// <summary>Where a snapshot of the given size shows grid lines, or null when it shows none.</summary>
+    public GridLines? GetSnapshotGrid(Size snapshotSize)
+    {
+        if (!_showGrid || _playersImage == null || _mapInfo.CellSize <= 0) return null;
+        var area = LiveViewRect(snapshotSize);
+        if (area.Width <= 0 || area.Height <= 0) return null;
+        float zoomX = snapshotSize.Width / area.Width, zoomY = snapshotSize.Height / area.Height;
+        return new GridLines((_mapInfo.OffsetX - area.X) * zoomX, (_mapInfo.OffsetY - area.Y) * zoomY,
+            _mapInfo.CellSize * zoomX, _mapInfo.CellSize * zoomY, GridLineWidth(ZoomX) * zoomX);
     }
 
     public void SetGridVisible(bool show)

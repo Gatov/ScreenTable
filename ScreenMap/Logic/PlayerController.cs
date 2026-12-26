@@ -60,6 +60,8 @@ public class PlayerController
         return _playersMap?.PixelsPerCell(size) ?? 0f;
     }
 
+    public GridLines? GetSnapshotGrid(Size size) => _playersMap?.GetSnapshotGrid(size);
+
     public SizeF GetScreenSize() => _playersMap?.ScreenSize ?? SizeF.Empty;
 
     public PlayersMap PlayersMap => _playersMap;

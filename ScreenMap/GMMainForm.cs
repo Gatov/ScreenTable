@@ -114,7 +114,7 @@ namespace ScreenMap
             base.WndProc(ref m);
         }
 
-        // Every toolbar item gets an icon, its caption and a tooltip, so they all look and read alike.
+        // Every toolbar item gets an icon and a tooltip. Only those whose icon needs explaining show a caption.
         private void InitializeToolbar()
         {
             ToolbarIcons.Apply(barButtonItemOpen, "open", "Open (Ctrl+O)",
@@ -124,8 +124,6 @@ namespace ScreenMap
                 "Take back the last reveal, hide, mark or grid change");
             ToolbarIcons.Apply(barButtonItemRedo, "redo", "Redo (Ctrl+Y)",
                 "Apply the change again");
-            // Their icons say enough, and the toolbar is wide already.
-            barButtonItemUndo.PaintStyle = barButtonItemRedo.PaintStyle = BarItemPaintStyle.CaptionInMenu;
             ToolbarIcons.Apply(barCheckItemCalibrate, "calibrate-grid");
             ToolbarIcons.Apply(barCheckItemMarks, "marks");
             ToolbarIcons.Apply(barListItemBrushes, "brush");
@@ -152,12 +150,19 @@ namespace ScreenMap
                 "Choose the camera and tune figurine detection");
             ToolbarIcons.Apply(barButtonItemPreview, "preview", "Camera preview",
                 "Show the live camera picture to aim the camera");
-            ToolbarIcons.Apply(barButtonItemAutoSensitivity, "auto-sensitivity", "Auto-sensitivity",
-                "Tune detection using one token placed on the map");
             ToolbarIcons.Apply(barButtonItemCalibrateLens, "calibrate-lens", "Calibrate lens",
                 "Correct lens distortion using a checkerboard\nshown on the player screen");
             ToolbarIcons.Apply(barEditItemMinis, "minis", "Minis",
                 "Number of figurines on the table\n0 - detect the number automatically");
+
+            // Their icons say enough, and with all the captions the toolbar does not fit the window.
+            foreach (var item in new BarItem[]
+                     {
+                         barButtonItemOpen, barButtonItemSave, barButtonItemUndo, barButtonItemRedo,
+                         barCheckItemCalibrate, barCheckItemMarks, barButtonItemShare, barButtonItemPreview,
+                         barEditItemMinis
+                     })
+                item.PaintStyle = BarItemPaintStyle.CaptionInMenu;
 
             // Wide enough to show the whole toolbar. Set here because the designer size is limited
             // to the screen before it is scaled down.
@@ -175,7 +180,6 @@ namespace ScreenMap
             barCheckItemGrid.Enabled = hasMap;
             barListItemBrushes.Enabled = hasMap;
             barButtonItemRevealAll.Enabled = hasMap;
-            barButtonItemAutoSensitivity.Enabled = hasMap;
             UpdateGridSlider();
         }
 
@@ -293,7 +297,8 @@ namespace ScreenMap
                 // so no Invoke/SafeInvoke marshaling is needed here (unlike the callbacks above,
                 // which the background detection timer also calls).
                 screen => _controller.ShowCalibrationScreen(screen),
-                getScreenSize: () => SafeInvoke(() => _controller.GetScreenSize()));
+                getScreenSize: () => SafeInvoke(() => _controller.GetScreenSize()),
+                getGrid: size => SafeInvoke(() => _controller.GetSnapshotGrid(size)));
             _detectionService.DetectionsUpdated += OnDetectionsUpdated;
             _detectionService.Apply(_cameraSettings);
             UpdateCameraStatus();
@@ -354,18 +359,6 @@ namespace ScreenMap
                 gmMapView1.InvalidateOverlay();
                 _controller.InvalidateSnapshot();
             }
-        }
-
-        private void barButtonItemAutoSensitivity_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
-        {
-            var prompt = MessageBox.Show(this,
-                "Place ONE token (the smallest you use) on the map and clear everything else, " +
-                "then click OK.\n\nAuto-sensitivity will find the sensitivity and minimum size that " +
-                "isolate just that token.",
-                "Auto-sensitivity", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-            if (prompt != DialogResult.OK) return;
-
-            RunAutoTune(() => _detectionService.AutoTuneSensitivity(), "Auto-sensitivity");
         }
 
         private async void barButtonItemCalibrateLens_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
@@ -430,23 +423,6 @@ namespace ScreenMap
         }
 
         // Wait-cursor + failure-reporting wrapper for the auto-tune button.
-        private void RunAutoTune(Func<AutoTuneResult> tune, string title)
-        {
-            Cursor = Cursors.WaitCursor;
-            try
-            {
-                var result = tune();
-                if (!result.Success)
-                    MessageBox.Show(this, result.Message, title,
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            finally
-            {
-                Cursor = Cursors.Default;
-                UpdateCameraStatus();
-            }
-        }
-
         private void barButtonItemPreview_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             if (_previewForm != null && !_previewForm.IsDisposed)
@@ -560,6 +536,13 @@ namespace ScreenMap
             return true;
         }
 
+        // The caption appears only while the map is shared, so that this is not overlooked.
+        private void ShowSharing(bool shared)
+        {
+            barButtonItemShare.Caption = shared ? "Shared" : "Share";
+            barButtonItemShare.PaintStyle = shared ? BarItemPaintStyle.CaptionGlyph : BarItemPaintStyle.CaptionInMenu;
+        }
+
         private async void barButtonItemShare_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             if (!_webServer.IsRunning)
@@ -580,7 +563,7 @@ namespace ScreenMap
                 {
                     _tunnel.Dispose();
                     _tunnel = null;
-                    barButtonItemShare.Caption = "Share";
+                    ShowSharing(false);
                 }
                 return;
             }
@@ -592,7 +575,7 @@ namespace ScreenMap
                 var url = await tunnel.StartAsync(ScreenMapWebServer.Port, TimeSpan.FromSeconds(20));
                 _tunnel = tunnel;
                 Clipboard.SetText(url);
-                barButtonItemShare.Caption = "Shared";
+                ShowSharing(true);
                 MessageBox.Show(
                     $"Tunnel is live:\n\n{url}\n\n(copied to clipboard)",
                     "Share", MessageBoxButtons.OK, MessageBoxIcon.Information);

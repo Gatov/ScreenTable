@@ -16,6 +16,7 @@ public sealed class DetectionService : IDisposable
     private readonly Func<int, ICameraSource> _openCamera;
     private readonly Size _playerViewSize;
     private readonly Func<SizeF> _getScreenSize;
+    private readonly Func<Size, GridLines?> _getGrid;
     private readonly DetectionStore _store;
     private readonly FigurineDetector _detector = new();
     private readonly FigurineTracker _tracker = new(); // used by the timer callback only
@@ -84,8 +85,10 @@ public sealed class DetectionService : IDisposable
         Func<Size, float> getPixelsPerCell = null,
         Action<CalibrationScreen> showCalibrationPattern = null,
         Func<int, ICameraSource> openCamera = null,
-        Func<SizeF> getScreenSize = null)
+        Func<SizeF> getScreenSize = null,
+        Func<Size, GridLines?> getGrid = null)
     {
+        _getGrid = getGrid;
         _getScreenSize = getScreenSize;
         _openCamera = openCamera ?? (index => new OpenCvCameraSource(index));
         _store = store;
@@ -111,45 +114,6 @@ public sealed class DetectionService : IDisposable
         _detector.Glare = settings.Glare;
         ReconcileCamera();
         DetectionsUpdated?.Invoke();
-    }
-
-    /// <summary>
-    /// Runs the sensitivity sweep against the latest camera frame: the user has placed a single
-    /// minimal-size (one-cell) token on the map. Undistorts using the currently stored lens model,
-    /// finds the sensitivity (and min size) that isolate the token, writes the result into the
-    /// shared settings, applies it to the live detector, and persists. Returns the outcome for the
-    /// caller to display. Call on the UI thread.
-    /// </summary>
-    public AutoTuneResult AutoTuneSensitivity()
-    {
-        if (_settings == null)
-            return new AutoTuneResult { Success = false, Message = "camera not configured yet" };
-        if (!TryGetLatestFrame(out var frame))
-            return new AutoTuneResult { Success = false, Message = "no camera frame — open the preview first" };
-
-        using (frame)
-        using (var view = RenderReferenceView())
-        {
-            if (view == null)
-                return new AutoTuneResult { Success = false, Message = "no map loaded" };
-
-            float ppc = _getPixelsPerCell?.Invoke(_playerViewSize) ?? 0f;
-            var result = new AutoTuner().TuneSensitivity(frame, view, ppc,
-                _settings.LensCenterXFrac, _settings.LensCenterYFrac,
-                _settings.LensDistortionK1, _settings.LensDistortionK2, _settings.Glare,
-                _getScreenSize?.Invoke() ?? SizeF.Empty);
-            if (!result.Success) return result;
-
-            _settings.DiffThreshold = result.DiffThreshold;
-            if (result.MinObjectCells > 0) _settings.MinObjectCells = result.MinObjectCells;
-            else _settings.MinBlobAreaPx = result.MinBlobAreaPx;
-            _detector.DiffThreshold = _settings.DiffThreshold;
-            _detector.MinObjectCells = _settings.MinObjectCells;
-            _detector.MinBlobAreaPx = _settings.MinBlobAreaPx;
-            _settings.Save();
-            DetectionsUpdated?.Invoke();
-            return result;
-        }
     }
 
     /// <summary>
@@ -477,6 +441,7 @@ public sealed class DetectionService : IDisposable
         // Grid scale (px per 2.5 cm cell) for whole-cell radius snapping; 0 disables it.
         _detector.PixelsPerCell = _getPixelsPerCell?.Invoke(_playerViewSize) ?? 0f;
         _detector.ScreenSize = _getScreenSize?.Invoke() ?? SizeF.Empty;
+        _detector.Grid = _getGrid?.Invoke(_playerViewSize);
         // Pictures are taken when the overlay will draw them (ShowFigurines) or the preview
         // window is showing its own crop montage.
         bool takePictures = _previewActive || settings.ShowFigurines;

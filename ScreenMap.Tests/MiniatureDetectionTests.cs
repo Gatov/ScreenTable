@@ -160,6 +160,36 @@ public class MiniatureDetectionTests
                 Is.LessThanOrEqualTo(radius), $"the {edge} edge is in the picture at {middle}, radius {radius}");
     }
 
+    // The grid lines are solid and twice the normal width. Where the filmed lines differ a little from the
+    // drawn ones, they must not join the minis or hide them. Positions are measured by eye on the aligned frame.
+    [Test]
+    public void ThickGrid_DoesNotHideTheMinis()
+    {
+        var (frame, view) = Load("ThickGrid", "frame-1.jpg", "view-1.png");
+        using var _ = frame;
+        using var __ = view;
+        using var detector = new FigurineDetector
+        {
+            PixelsPerCell = 36, MinObjectCells = 0.8, DiffThreshold = 40, ScreenSize = new SizeF(5120, 2880),
+            Grid = new GridLines(45.2f, -27.2f, 36, 36, 1.125f),
+            LensDistortionK1 = 0.45784, LensDistortionK2 = -1.60531,
+            LensCenterXFrac = 0.51155, LensCenterYFrac = 0.49059
+        };
+
+        detector.Detect(frame, view, out var dets);
+
+        PointF Middle(FigurineDetection d) => new(d.PictureArea.X + d.PictureArea.Width / 2, d.PictureArea.Y + d.PictureArea.Height / 2);
+        var seen = string.Join(" ", dets.Select(d => $"({Middle(d).X:F0},{Middle(d).Y:F0} r{d.Radius:F0} s{d.Score:F0})"));
+        foreach (var (name, x, y) in new[]
+                 {
+                     ("monster", 104, 247), ("cube", 403, 318), ("red mini", 552, 360), ("bear", 709, 330),
+                     ("blue mini", 781, 252), ("mini at the top", 508, 90), ("top left die", 374, 92),
+                     ("top right die", 759, 106), ("left die", 281, 231)
+                 })
+            Assert.That(dets.Count(d => System.Math.Abs(Middle(d).X - x) < 15 && System.Math.Abs(Middle(d).Y - y) < 15),
+                Is.EqualTo(1), $"{name}, found: {seen}");
+    }
+
     // The camera films the pink and violet marks much more vividly than they are drawn. At the wall below
     // the cube, that difference alone has the size and strength of a mini, but the map is still visible.
     [Test]

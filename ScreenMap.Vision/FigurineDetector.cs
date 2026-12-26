@@ -60,6 +60,8 @@ public sealed class FigurineDetector : IDisposable
     private const double MaxHiddenMatch = 0.5;
     private const int HiddenMapWindowPx = 15;
     private const double MinMapDetail = 2;
+    // How far from a grid line the camera can still see some of its color.
+    private const float GridBlurPx = 4;
     // How far, in cells, a mini can continue past the part whose color gave it away.
     private const float HiddenReachCells = 1.5f;
 
@@ -120,6 +122,9 @@ public sealed class FigurineDetector : IDisposable
     /// compared to the whole picture, than those of a low-resolution view, so this tells how much of
     /// the map they really cover. Empty: the same size as the reference view.</summary>
     public System.Drawing.SizeF ScreenSize { get; set; }
+
+    /// <summary>The grid lines drawn in the reference view, or null when it shows none.</summary>
+    public GridLines? Grid { get; set; }
 
     /// <summary>Where the screen mirrors lamps and windows, or null when that was never measured.</summary>
     public GlareMap Glare { get; set; }
@@ -224,6 +229,7 @@ public sealed class FigurineDetector : IDisposable
         _measuredLight = glare != null && glare.IsValidFor(src, workingFrame.Size())
             ? glare.Render(_warped.Size()) : null;
         DiffFromNearbyMapColors(_warped, _playerMat, _measuredLight, EdgeRelaxationRadius, _diff);
+        if (Grid is { } grid) RemoveGridRemains(_diff, grid);
 
         // The fiducials (centered on the reference markers, wherever they are) always differ between the
         // rendered view and the camera frame. They go before the blur, which would smear them over
@@ -423,11 +429,12 @@ public sealed class FigurineDetector : IDisposable
     /// <paramref name="expected"/> &gt; 0 keeps the top N; any other value (0 or negative) auto-guesses.
     /// Auto mode: keep at least <c>Floor</c> and at most <c>Ceiling</c>, cutting at the first
     /// score drop that is sharply larger (&gt; <c>CliffFactor</c>x) than the typical drop across
-    /// the top <c>Floor</c>. Pure and OpenCV-free so it is unit-testable.</summary>
+    /// the top <c>Floor</c> and leaves less than <c>CliffDepth</c> of the score: when the top scores are
+    /// almost equal, any drop is large next to theirs. Pure and OpenCV-free so it is unit-testable.</summary>
     public static int SelectCount(IReadOnlyList<float> scoresDesc, int expected)
     {
         const int floor = 5, ceiling = 20;
-        const float cliffFactor = 2.5f;
+        const float cliffFactor = 2.5f, cliffDepth = 0.6f;
 
         int n = scoresDesc.Count;
         if (n == 0) return 0;
@@ -443,7 +450,7 @@ public sealed class FigurineDetector : IDisposable
         for (int i = floor; i < max; i++)
         {
             float drop = scoresDesc[i - 1] - scoresDesc[i];
-            if (drop > cliffFactor * refGap) return i; // cliff: keep the i blobs above it.
+            if (drop > cliffFactor * refGap && scoresDesc[i] < cliffDepth * scoresDesc[i - 1]) return i; // cliff: keep the i blobs above it.
         }
         return max; // no cliff found within the window -> ceiling (or all, if fewer).
     }
@@ -909,6 +916,26 @@ public sealed class FigurineDetector : IDisposable
                 foreach (var c in channels) c.Dispose();
                 Cv2.Min(diff, shiftDiff, diff);
             }
+    }
+
+    /// <summary>The camera blurs the grid lines into the map colors beside them, so along strong lines some
+    /// difference always remains. It would join minis to each other and to walls. This removes whatever is
+    /// not much wider than a line, but only along the lines: elsewhere a mini can have such narrow parts.</summary>
+    private static void RemoveGridRemains(Mat diff, GridLines grid)
+    {
+        if (grid.StepX <= 0 || grid.StepY <= 0) return;
+        int widest = ((int)Math.Ceiling(grid.Width) + 3) | 1;
+        using var kernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new OpenCvSharp.Size(widest, widest));
+        using var withoutLines = new Mat();
+        Cv2.MorphologyEx(diff, withoutLines, MorphTypes.Open, kernel);
+
+        using var besideLines = new Mat(diff.Rows, diff.Cols, MatType.CV_8UC1, Scalar.Black);
+        float reach = grid.Width / 2 + GridBlurPx;
+        for (float x = grid.X; x < diff.Cols + reach; x += grid.StepX)
+            Cv2.Rectangle(besideLines, new OpenCvSharp.Point(x - reach, 0), new OpenCvSharp.Point(x + reach, diff.Rows), Scalar.White, -1);
+        for (float y = grid.Y; y < diff.Rows + reach; y += grid.StepY)
+            Cv2.Rectangle(besideLines, new OpenCvSharp.Point(0, y - reach), new OpenCvSharp.Point(diff.Cols, y + reach), Scalar.White, -1);
+        withoutLines.CopyTo(diff, besideLines);
     }
 
     private static void EnsureMat(ref Mat mat, int rows, int cols, MatType type)

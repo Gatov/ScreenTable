@@ -132,8 +132,7 @@ public sealed class AutoTuner
 
     /// <summary>Convenience: run the distortion sweep, then the sensitivity sweep with the chosen
     /// k1, returning a single result carrying both. Kept for callers/tests that want the combined
-    /// behavior; the UI only runs the sensitivity sweep, with the
-    /// lens model from <see cref="LensCalibrator"/>.</summary>
+    /// behavior; the UI does not use the tuner.</summary>
     public AutoTuneResult Tune(Mat cameraFrame, Bitmap referenceView, float pixelsPerCell)
     {
         var d = TuneDistortion(cameraFrame, referenceView, pixelsPerCell);
