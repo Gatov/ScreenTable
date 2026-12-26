@@ -60,15 +60,17 @@ public class PlayerController
         return _playersMap?.PixelsPerCell(size) ?? 0f;
     }
 
+    public SizeF GetScreenSize() => _playersMap?.ScreenSize ?? SizeF.Empty;
+
     public PlayersMap PlayersMap => _playersMap;
 
-    /// <summary>Swaps the player-facing view between the normal map and the lens-calibration
-    /// chessboard, then forces an immediate repaint so a frame grabbed right after this call
+    /// <summary>Swaps the player-facing view between the normal map and what a calibration step
+    /// needs, then forces an immediate repaint so a frame grabbed right after this call
     /// shows the new content. Must be called on the UI thread.</summary>
-    public void SetShowCalibrationBoard(bool show)
+    public void ShowCalibrationScreen(CalibrationScreen screen)
     {
         if (_mapView == null) return;
-        _mapView.ShowCalibrationBoard = show;
+        _mapView.CalibrationScreen = screen;
         _mapView.Invalidate();
         _mapView.Update();
     }

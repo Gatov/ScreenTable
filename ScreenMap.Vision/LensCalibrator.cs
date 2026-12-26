@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using OpenCvSharp;
+using OpenCvSharp.Aruco;
 using Point2f = OpenCvSharp.Point2f;
 using Size = System.Drawing.Size;
 
@@ -33,6 +34,13 @@ public sealed class LensCalibrator
     /// A fit that ends on either limit is rejected: the real value lies outside.</summary>
     public const double MinK1 = -0.6, MaxK1 = 0.6;
 
+    // Range searched for k2. The board covers only the middle of the screen, where k1 and k2 look nearly
+    // alike, so without points further out a large k2 would be a guess.
+    private const double MaxK2BoardOnly = 0.15, MaxK2 = 3;
+
+    // Markers (of the four) that must be readable to fit the lens to them too.
+    private const int MinMarkers = 3;
+
     /// <summary>Fit is rejected above this reprojection RMS (screen pixels). A clean fit is well
     /// under 1 px, and the detector only tolerates errors of about 4 px.</summary>
     public double MaxAcceptableRmsPx { get; set; } = 2.0;
@@ -52,6 +60,10 @@ public sealed class LensCalibrator
 
     public LensCalibrationResult Calibrate(IReadOnlyList<Point2f> detectedCorners,
         IReadOnlyList<PointF> knownScreenCorners, Size frameSize)
+        => Calibrate(detectedCorners, knownScreenCorners, frameSize, MaxK2BoardOnly);
+
+    private LensCalibrationResult Calibrate(IReadOnlyList<Point2f> detectedCorners,
+        IReadOnlyList<PointF> knownScreenCorners, Size frameSize, double maxK2)
     {
         if (detectedCorners == null || knownScreenCorners == null ||
             detectedCorners.Count != knownScreenCorners.Count || detectedCorners.Count < 8)
@@ -63,8 +75,8 @@ public sealed class LensCalibrator
             known[i] = new Point2f(knownScreenCorners[i].X, knownScreenCorners[i].Y);
 
         // Search ranges (see plan). lo/hi per axis: cxFrac, cyFrac, k1, k2.
-        double[] lo = { 0.35, 0.35, MinK1, -0.15 };
-        double[] hi = { 0.65, 0.65, MaxK1, 0.15 };
+        double[] lo = { 0.35, 0.35, MinK1, -maxK2 };
+        double[] hi = { 0.65, 0.65, MaxK1, maxK2 };
         double[] best = { 0.5, 0.5, 0.0, 0.0 };
         // Seed with the actual RMS of the initial guess (centered, undistorted) so this baseline
         // competes fairly against the grid samples. Without this, the coarse per-axis grids (which
@@ -74,7 +86,11 @@ public sealed class LensCalibrator
         // spurious sub-pixel-scale distortion is only reported when it buys a real RMS improvement;
         // bestRms/bestObjective are tracked separately so the reported metric stays the pure RMS.
         double bestRms = Reproject(detected, known, frameSize, best[0], best[1], best[2], best[3]);
-        double bestObjective = bestRms + RegularizationLambda * (best[2] * best[2] + best[3] * best[3]);
+        // k2 acts through a higher power of the distance, so the same effect takes a larger number.
+        double k2Weight = MaxK2BoardOnly / maxK2;
+        double Objective(double rms, double k1, double k2) => IsUsable(k1, k2, frameSize)
+            ? rms + RegularizationLambda * (k1 * k1 + k2 * k2 * k2Weight * k2Weight) : double.MaxValue;
+        double bestObjective = Objective(bestRms, best[2], best[3]);
 
         const int samples = 5, passes = 3;
         double[] origLo = (double[])lo.Clone();
@@ -94,7 +110,7 @@ public sealed class LensCalibrator
                 double k1 = lo[2] + i2 * step[2];
                 double k2 = lo[3] + i3 * step[3];
                 double rms = Reproject(detected, known, frameSize, cxF, cyF, k1, k2);
-                double objective = rms + RegularizationLambda * (k1 * k1 + k2 * k2);
+                double objective = Objective(rms, k1, k2);
                 if (objective < bestObjective)
                 {
                     bestObjective = objective;
@@ -115,8 +131,7 @@ public sealed class LensCalibrator
         // The four parameters partly compensate each other, so the best fits form a narrow diagonal
         // valley that an axis-aligned grid cannot follow.
         best = Refine(best, origLo, origHi, v =>
-            Reproject(detected, known, frameSize, v[0], v[1], v[2], v[3])
-            + RegularizationLambda * (v[2] * v[2] + v[3] * v[3]));
+            Objective(Reproject(detected, known, frameSize, v[0], v[1], v[2], v[3]), v[2], v[3]));
         bestRms = Reproject(detected, known, frameSize, best[0], best[1], best[2], best[3]);
 
         const double edge = 0.005;
@@ -138,6 +153,17 @@ public sealed class LensCalibrator
                 ? $"lens calibrated: cx={best[0]:F3} cy={best[1]:F3} k1={best[2]:F3} k2={best[3]:F3} (rms {bestRms:F2}px)"
                 : $"calibration failed: reprojection {bestRms:F1}px too high — reduce glare, refocus, retry"
         };
+    }
+
+    // A real lens never folds the picture: a point further out also appears further out, up to the corners
+    // of the frame.
+    private static bool IsUsable(double k1, double k2, Size frame)
+    {
+        double aspect = (double)frame.Height / frame.Width;
+        double corner2 = 0.25 * (1 + aspect * aspect);
+        for (double r2 = corner2 / 10; r2 <= corner2 * 1.001; r2 += corner2 / 10)
+            if (1 + 3 * k1 * r2 + 5 * k2 * r2 * r2 < 0.1) return false;
+        return true;
     }
 
     /// <summary>Nelder-Mead simplex search from <paramref name="start"/>, kept inside the limits.</summary>
@@ -241,9 +267,12 @@ public sealed class LensCalibrator
     }
 
     /// <summary>Detects the chessboard in <paramref name="frame"/>, aligns its corner order to
-    /// <paramref name="knownScreenCorners"/> (row-major, top-left first), and fits the lens model.</summary>
+    /// <paramref name="knownScreenCorners"/> (row-major, top-left first), and fits the lens model.
+    /// <paramref name="markerCorners"/> are the screen coordinates of the corners of each fiducial marker.
+    /// Detection aligns the picture by these markers, so the fit has to be right there too, not only on
+    /// the board in the middle.</summary>
     public LensCalibrationResult Calibrate(Mat frame, IReadOnlyList<PointF> knownScreenCorners,
-        Size innerCornersRC)
+        Size innerCornersRC, IReadOnlyDictionary<int, PointF[]> markerCorners = null)
     {
         if (frame == null || frame.Empty())
             return new LensCalibrationResult { Success = false, Message = "no camera frame" };
@@ -277,8 +306,29 @@ public sealed class LensCalibrator
                 Message = "chessboard not found — clear the table, reduce glare, keep the whole board in view"
             };
 
-        var oriented = OrientToTopLeft(found);
-        return Calibrate(oriented, knownScreenCorners, new Size(frame.Width, frame.Height));
+        var frameSize = new Size(frame.Width, frame.Height);
+        var detected = new List<Point2f>(OrientToTopLeft(found));
+        var known = new List<PointF>(knownScreenCorners);
+        int markers = markerCorners == null ? 0 : AddMarkers(gray, markerCorners, detected, known);
+        return markers >= MinMarkers
+            ? Calibrate(detected, known, frameSize, MaxK2)
+            : Calibrate(detected.GetRange(0, found.Length), knownScreenCorners, frameSize);
+    }
+
+    /// <summary>Adds the corners of all readable markers to both lists and returns the number of markers.</summary>
+    private static int AddMarkers(Mat gray, IReadOnlyDictionary<int, PointF[]> markerCorners,
+        List<Point2f> detected, List<PointF> known)
+    {
+        using var dictionary = CvAruco.GetPredefinedDictionary(ArucoMarkers.DictName);
+        CvAruco.DetectMarkers(gray, dictionary, out var corners, out var ids, ArucoMarkers.CreateDetectorParameters(), out _);
+        var seen = new HashSet<int>();
+        for (int i = 0; i < ids.Length; i++)
+        {
+            if (!markerCorners.TryGetValue(ids[i], out var onScreen) || !seen.Add(ids[i])) continue;
+            detected.AddRange(corners[i]);
+            known.AddRange(onScreen);
+        }
+        return seen.Count;
     }
 
     // FindChessboardCorners yields the grid with a 180-degree ambiguity (reversed or not, never

@@ -12,10 +12,10 @@ public partial class PlayersMapView : UserControl
 {
     private PlayersMap _map;
 
-    /// <summary>When true, paint shows the lens-calibration chessboard instead of the normal
-    /// map, so the camera captures the board while it faces the (real, physical) screen this
-    /// control renders to. Set/cleared by <see cref="ScreenMap.Logic.PlayerController.SetShowCalibrationBoard"/>.</summary>
-    public bool ShowCalibrationBoard { get; set; }
+    /// <summary>When not None, paint shows this instead of the normal map, so the camera captures
+    /// it while it faces the (real, physical) screen this control renders to. Set/cleared by
+    /// <see cref="ScreenMap.Logic.PlayerController.ShowCalibrationScreen"/>.</summary>
+    public CalibrationScreen CalibrationScreen { get; set; }
 
     public PlayersMapView()
     {
@@ -55,10 +55,14 @@ public partial class PlayersMapView : UserControl
     }
     private void OnPaint(object sender, PaintEventArgs e)
     {
-        if (ShowCalibrationBoard)
+        switch (CalibrationScreen)
         {
-            CalibrationPatternRenderer.DrawCalibrationBoard(e.Graphics, ClientSize);
-            return;
+            case CalibrationScreen.Board:
+                CalibrationPatternRenderer.DrawCalibrationBoard(e.Graphics, ClientSize);
+                return;
+            case CalibrationScreen.Black:
+                CalibrationPatternRenderer.DrawBlackScreen(e.Graphics, ClientSize);
+                return;
         }
         if (_map != null)
         {

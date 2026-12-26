@@ -138,18 +138,19 @@ public class CameraSettingsForm : Form
         detectLayout.Controls.Add(_thresholdSlider);
         UpdateThresholdLabel();
 
-        // Smallest object that counts, in grid cells (one cell = one 2.5 cm token).
+        // Smallest object that counts, in grid cells (one cell = one 2.5 cm token). The TrackBar is
+        // integer-only, so it counts in tenths of a cell.
         _minSizeLabel = new Label { AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
         _minSizeSlider = new TrackBar
         {
             Dock = DockStyle.Fill,
             MinimumSize = new Size(contentWidth, 0),
-            Minimum = 1,
-            Maximum = 6,
+            Minimum = 3,
+            Maximum = 60,
             SmallChange = 1,
-            LargeChange = 1,
-            TickFrequency = 1,
-            Value = Math.Clamp((int)Math.Round(settings.MinObjectCells), 1, 6)
+            LargeChange = 5,
+            TickFrequency = 5,
+            Value = Math.Clamp((int)Math.Round(settings.MinObjectCells * 10), 3, 60)
         };
         _minSizeSlider.Tag = _minSizeSlider.Value;
         _minSizeSlider.ValueChanged += (_, _) => UpdateMinSizeLabel();
@@ -302,7 +303,7 @@ public class CameraSettingsForm : Form
     private int DiffThreshold =>
         Moved(_thresholdSlider) ? _thresholdSlider.Value : _settings.DiffThreshold;
     private double MinObjectCells =>
-        Moved(_minSizeSlider) ? _minSizeSlider.Value : _settings.MinObjectCells;
+        Moved(_minSizeSlider) ? _minSizeSlider.Value / 10.0 : _settings.MinObjectCells;
     private double LensDistortionK1 =>
         Moved(_distortionSlider) ? _distortionSlider.Value / 200.0 : _settings.LensDistortionK1;
 

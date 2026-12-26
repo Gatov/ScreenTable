@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
@@ -33,9 +34,12 @@ namespace ScreenMap
         private bool _autoSaveFailing;
         private static readonly Size CameraSnapshotSize = new Size(960, 540);
 
-        public GMMainForm()
+        /// <param name="mapFile">Map to open once the window is up, or null for none.</param>
+        public GMMainForm(string mapFile = null)
         {
             InitializeComponent();
+            if (!string.IsNullOrWhiteSpace(mapFile))
+                Shown += (_, _) => gmMapView1.OpenMap(Path.GetFullPath(mapFile));
             InitializeToolbar();
             // Add scrollbars tho the form so user can scroll to see all controls
             PlayerController controller = new PlayerController();
@@ -288,7 +292,8 @@ namespace ScreenMap
                 // Called from the Calibrate-lens click handler on the UI thread,
                 // so no Invoke/SafeInvoke marshaling is needed here (unlike the callbacks above,
                 // which the background detection timer also calls).
-                show => _controller.SetShowCalibrationBoard(show));
+                screen => _controller.ShowCalibrationScreen(screen),
+                getScreenSize: () => SafeInvoke(() => _controller.GetScreenSize()));
             _detectionService.DetectionsUpdated += OnDetectionsUpdated;
             _detectionService.Apply(_cameraSettings);
             UpdateCameraStatus();
@@ -366,8 +371,9 @@ namespace ScreenMap
         private async void barButtonItemCalibrateLens_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             var prompt = MessageBox.Show(this,
-                "Clear the table. A checkerboard will appear on the screen — keep the camera still " +
-                "and glare low, then click OK. Calibration will straighten the whole map.",
+                "Clear the table and set the lights as you play. Click OK and keep the camera still: a " +
+                "checkerboard will appear to straighten the map, then a black screen to find reflections.\n\n" +
+                "Calibrate again when a lamp, the daylight or the camera changes.",
                 "Calibrate lens", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
             if (prompt != DialogResult.OK) return;
 
@@ -388,7 +394,7 @@ namespace ScreenMap
             {
                 using var dlg = new Form
                 {
-                    Text = result.Message + " — sharp = good, ghosted = re-run",
+                    Text = "Calibrate lens",
                     ClientSize = result.AlignmentOverlay.Size,
                     StartPosition = FormStartPosition.CenterParent
                 };
@@ -398,7 +404,17 @@ namespace ScreenMap
                     SizeMode = PictureBoxSizeMode.Zoom,
                     Image = result.AlignmentOverlay
                 };
+                using var message = new Label
+                {
+                    Dock = DockStyle.Bottom,
+                    AutoSize = true,
+                    MaximumSize = new Size(dlg.ClientSize.Width, 0), // wraps instead of being cut off
+                    Padding = new Padding(8),
+                    Text = result.Message + ".\nSharp picture = good. Ghosted = calibrate again."
+                };
                 dlg.Controls.Add(pic);
+                dlg.Controls.Add(message);
+                dlg.ClientSize += new Size(0, message.PreferredSize.Height);
                 dlg.ShowDialog(this);
                 result.AlignmentOverlay.Dispose();
             }

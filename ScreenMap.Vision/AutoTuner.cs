@@ -99,12 +99,12 @@ public sealed class AutoTuner
     /// + min size that isolate the single placed token via <see cref="SelectThreshold"/>. Hard-aborts
     /// when the markers can't be found at any threshold.</summary>
     public AutoTuneResult TuneSensitivity(Mat cameraFrame, Bitmap referenceView, float pixelsPerCell,
-        double cxFrac, double cyFrac, double k1, double k2)
+        double cxFrac, double cyFrac, double k1, double k2, GlareMap glare = null, SizeF screenSize = default)
     {
         if (cameraFrame == null || cameraFrame.Empty() || referenceView == null)
             return new AutoTuneResult { Success = false, Message = "no camera frame or reference view" };
 
-        using var detector = new FigurineDetector { MinBlobAreaPx = 200 };
+        using var detector = new FigurineDetector { MinBlobAreaPx = 200, Glare = glare, ScreenSize = screenSize };
         using Mat undistortedFrame = new Mat();
         if (Math.Abs(k1) > 0.001 || Math.Abs(k2) > 0.001)
             FigurineDetector.Undistort(cameraFrame, undistortedFrame, cxFrac, cyFrac, k1, k2);

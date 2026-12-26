@@ -43,14 +43,7 @@ public static class MarkerRenderer
         int w = (int)clientSize.Width;
         int h = (int)clientSize.Height;
 
-        // Grow the marker on bigger screens: a fixed 80 px is a tiny fraction of a 4K view,
-        // so the camera can't resolve enough pixels to decode it. Scale with the short side,
-        // capped at 2x, and floored at the baseline so small windows are unaffected.
-        int size = Math.Clamp(
-            (int)Math.Round((double)FiducialSizePx * Math.Min(w, h) / BaselineShortSidePx),
-            FiducialSizePx, MaxFiducialSizePx);
-        // Snap to a whole number of modules so the marker decodes cleanly (see ModulesPerSide).
-        size = (int)Math.Round((double)size / ModulesPerSide) * ModulesPerSide;
+        int size = GetMarkerSize(clientSize);
         // Quiet zone and ring scale with the marker so the white border stays at least one
         // ArUco module wide (the detector needs it to find the marker boundary).
         double scale = (double)size / FiducialSizePx;
@@ -97,18 +90,65 @@ public static class MarkerRenderer
         g.CompositingMode = prevComp;
     }
 
+    /// <summary>Draws the fiducials onto a small copy of a bigger screen, with the size they have on
+    /// that screen. An empty <paramref name="screenSize"/> means the view is not a copy.</summary>
+    public static void DrawCornerFiducials(Graphics g, SizeF viewSize, SizeF screenSize)
+    {
+        if (screenSize.IsEmpty || screenSize == viewSize)
+        {
+            DrawCornerFiducials(g, viewSize);
+            return;
+        }
+        var state = g.Save();
+        g.ScaleTransform(viewSize.Width / screenSize.Width, viewSize.Height / screenSize.Height);
+        DrawCornerFiducials(g, screenSize);
+        g.Restore(state);
+    }
+
+    /// <summary>Half the side of a whole fiducial in a small copy of a bigger screen, in view pixels
+    /// (see <see cref="DrawCornerFiducials(Graphics, SizeF, SizeF)"/>).</summary>
+    public static int GetFiducialHalfExtent(SizeF viewSize, SizeF screenSize)
+    {
+        if (screenSize.IsEmpty) return GetFiducialHalfExtent(viewSize);
+        float scale = Math.Max(viewSize.Width / screenSize.Width, viewSize.Height / screenSize.Height);
+        return (int)Math.Ceiling(GetFiducialHalfExtent(screenSize) * scale);
+    }
+
     /// <summary>Half the side of a whole fiducial (marker, quiet zone and black ring), in pixels,
     /// on a rendered scene of the given size.</summary>
     public static int GetFiducialHalfExtent(SizeF clientSize)
     {
-        int size = Math.Clamp(
-            (int)Math.Round((double)FiducialSizePx * Math.Min((int)clientSize.Width, (int)clientSize.Height) / BaselineShortSidePx),
-            FiducialSizePx, MaxFiducialSizePx);
-        size = (int)Math.Round((double)size / ModulesPerSide) * ModulesPerSide;
+        int size = GetMarkerSize(clientSize);
         double scale = (double)size / FiducialSizePx;
         int quiet = (int)Math.Round(FiducialQuietPx * scale);
         int ring = (int)Math.Round(FiducialRingPx * scale);
         return (size + 2 * quiet + 2 * ring) / 2;
+    }
+
+    /// <summary>The four corners of each marker (without its quiet zone and ring), clockwise from the top
+    /// left as ArUco reports them, on a screen of the given size.</summary>
+    public static System.Collections.Generic.Dictionary<int, PointF[]> GetMarkerCorners(SizeF screenSize)
+    {
+        int size = GetMarkerSize(screenSize);
+        var corners = new System.Collections.Generic.Dictionary<int, PointF[]>();
+        foreach (var (id, center) in GetFiducialCenters(screenSize))
+        {
+            float x = center.X - size / 2, y = center.Y - size / 2;
+            corners[id] = new[] { new PointF(x, y), new PointF(x + size, y), new PointF(x + size, y + size), new PointF(x, y + size) };
+        }
+        return corners;
+    }
+
+    private static int GetMarkerSize(SizeF clientSize)
+    {
+        // Grow the marker on bigger screens: a fixed 80 px is a tiny fraction of a 4K view,
+        // so the camera can't resolve enough pixels to decode it. Scale with the short side,
+        // capped at 2x, and floored at the baseline so small windows are unaffected.
+        int size = Math.Clamp(
+            (int)Math.Round((double)FiducialSizePx * Math.Min((int)clientSize.Width, (int)clientSize.Height) / BaselineShortSidePx),
+            FiducialSizePx, MaxFiducialSizePx);
+        // Snap to a whole number of modules so the marker decodes cleanly (see ModulesPerSide).
+        return (int)Math.Round((double)size / ModulesPerSide) * ModulesPerSide;
     }
 
     /// <summary>

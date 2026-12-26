@@ -5,6 +5,17 @@ using System.Drawing.Drawing2D;
 
 namespace ScreenMap.Vision;
 
+/// <summary>What the player screen shows while the camera is being calibrated.</summary>
+public enum CalibrationScreen
+{
+    /// <summary>The normal player view.</summary>
+    None,
+    /// <summary>The chessboard the lens model is fitted to.</summary>
+    Board,
+    /// <summary>Black, to see the reflections on the table.</summary>
+    Black
+}
+
 /// <summary>
 /// Renders the black/white chessboard used for lens calibration and reports the exact screen
 /// coordinates of every inner corner. The rendered board fills a centered, inset rectangle so
@@ -32,7 +43,12 @@ public static class CalibrationPatternRenderer
     }
 
     /// <summary>Draws the chessboard plus the four ArUco corner fiducials.</summary>
-    public static void DrawCalibrationBoard(Graphics g, SizeF clientSize)
+    public static void DrawCalibrationBoard(Graphics g, SizeF clientSize) =>
+        DrawCalibrationBoard(g, clientSize, SizeF.Empty);
+
+    /// <summary>Draws the board as a small copy of a bigger screen, with the fiducials as they are there
+    /// (see <see cref="MarkerRenderer.DrawCornerFiducials(Graphics, SizeF, SizeF)"/>).</summary>
+    public static void DrawCalibrationBoard(Graphics g, SizeF clientSize, SizeF screenSize)
     {
         Geometry(clientSize, out float ox, out float oy, out float sqW, out float sqH);
         var prevInterp = g.InterpolationMode;
@@ -52,8 +68,14 @@ public static class CalibrationPatternRenderer
         g.CompositingMode = prevComp;
 
         // Orientation fiducials on top (same layout the detector aligns against).
-        MarkerRenderer.DrawCornerFiducials(g, clientSize);
+        MarkerRenderer.DrawCornerFiducials(g, clientSize, screenSize);
     }
+
+    /// <summary>Draws a black screen. Nearly all light the camera still sees on it is a reflection.
+    /// It has no fiducials: the camera brightens such a dark picture until white areas bloom, and
+    /// fiducials then often cannot be read.</summary>
+    public static void DrawBlackScreen(Graphics g, SizeF clientSize) =>
+        g.FillRectangle(Brushes.Black, 0, 0, clientSize.Width, clientSize.Height);
 
     /// <summary>The screen coordinates of every inner chessboard corner, row-major
     /// (top row left-to-right, then next row). Matches <see cref="DrawCalibrationBoard"/>.</summary>

@@ -20,7 +20,10 @@ public static class TestSceneRenderer
     /// <param name="size">Output bitmap dimensions.</param>
     /// <param name="backgroundMap">Optional map image to crop and draw as background.</param>
     /// <param name="rng">Random source for pan/zoom. If null, a new Random is created.</param>
-    public static Bitmap RenderScene(Size size, Bitmap backgroundMap = null, Random rng = null)
+    /// <param name="screenSize">Size of the screen the scene is a small copy of, if any. The
+    /// fiducials get the size they have on that screen.</param>
+    public static Bitmap RenderScene(Size size, Bitmap backgroundMap = null, Random rng = null,
+        SizeF screenSize = default)
     {
         var bmp = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);
@@ -36,7 +39,7 @@ public static class TestSceneRenderer
             g.Clear(Color.FromArgb(60, 60, 60));
         }
 
-        MarkerRenderer.DrawCornerFiducials(g, size);
+        MarkerRenderer.DrawCornerFiducials(g, size, screenSize);
         return bmp;
     }
 

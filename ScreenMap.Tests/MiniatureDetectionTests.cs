@@ -78,6 +78,52 @@ public class MiniatureDetectionTests
         }
     }
 
+    // Four minis on a forest map, with a lamp mirrored in the screen between them. The pale mini and
+    // the bird on a white base stand on dark trees, so both are brighter than the map, like glare is.
+    // Positions are measured by eye on the aligned frame.
+    [TestCase(40)]
+    [TestCase(45)]
+    public void LightMinisOnADarkMap_AreFoundWithoutTheLampReflection(int threshold)
+    {
+        var minis = new (string name, float x, float y, float tolerance)[]
+        {
+            ("pale", 236, 171, 20), ("bird", 712, 167, 20), ("dark", 436, 338, 20), ("brown", 760, 417, 20)
+        };
+        var (frame, view) = Load("LightMinis", "frame-1.jpg", "view-1.png");
+        using (frame)
+        using (view)
+        using (var detector = new FigurineDetector
+        {
+            DiffThreshold = threshold, PixelsPerCell = 36, MinObjectCells = 1, ExpectedCount = 4,
+            LensDistortionK1 = 0.2, LensDistortionK2 = 0.01875, LensCenterXFrac = 0.51875, LensCenterYFrac = 0.5
+        })
+        {
+            detector.Detect(frame, view, out var dets);
+
+            var seen = string.Join(" ", dets.Select(d => $"({d.Center.X:F0},{d.Center.Y:F0} r{d.Radius:F0} s{d.Score:F0})"));
+            foreach (var (name, x, y, tolerance) in minis)
+                Assert.That(dets.Count(d => System.Math.Abs(d.Center.X - x) < tolerance && System.Math.Abs(d.Center.Y - y) < tolerance),
+                    Is.EqualTo(1), $"{name} mini, found: {seen}");
+            Assert.That(dets.Length, Is.EqualTo(4), seen);
+        }
+    }
+
+    // Reflections that end as abruptly as a mini, with no mini there. The map shows through them.
+    [TestCase("20260531-171645", 71, 60, 750, 487)]
+    [TestCase("20260531-185301", 0, 40, 361, 195)]
+    public void SharpEdgedGlare_ThatTheMapShowsThrough_IsNotReported(string stamp, float cell, int threshold, int x, int y)
+    {
+        var (frame, view) = Load("ScreenMapCaptures", $"frame-{stamp}.png", $"view-{stamp}.png");
+        using (frame)
+        using (view)
+        using (var detector = new FigurineDetector { DiffThreshold = threshold, PixelsPerCell = cell })
+        {
+            detector.Detect(frame, view, out var dets);
+
+            Assert.That(dets.Where(d => System.Math.Abs(d.Center.X - x) < 40 && System.Math.Abs(d.Center.Y - y) < 40), Is.Empty);
+        }
+    }
+
     [Test]
     public void MiniBesideACornerFiducial_IsFoundWhole()
     {

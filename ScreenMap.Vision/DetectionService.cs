@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Threading.Tasks;
 using OpenCvSharp.Extensions;
 using Mat = OpenCvSharp.Mat;
@@ -11,9 +12,10 @@ public sealed class DetectionService : IDisposable
     private readonly Func<Size, Bitmap> _renderPlayerView;
     private readonly Func<Size, RectangleF> _getViewRect;
     private readonly Func<Size, float> _getPixelsPerCell;
-    private readonly Action<bool> _showCalibrationPattern;
+    private readonly Action<CalibrationScreen> _showCalibrationPattern;
     private readonly Func<int, ICameraSource> _openCamera;
     private readonly Size _playerViewSize;
+    private readonly Func<SizeF> _getScreenSize;
     private readonly DetectionStore _store;
     private readonly FigurineDetector _detector = new();
     private readonly FigurineTracker _tracker = new(); // used by the timer callback only
@@ -62,6 +64,10 @@ public sealed class DetectionService : IDisposable
     private const int CalibrationSettleMs = 500;
     private const int CalibrationCaptureTimeoutMs = 4000;
 
+    // The black screen changes the light a lot, so the camera also needs time to adjust its exposure.
+    private const int BlackScreenSettleMs = 1500;
+    private const int MarkerRetries = 3;
+
     public event Action DetectionsUpdated;
     public DetectionStore Store => _store;
 
@@ -76,9 +82,11 @@ public sealed class DetectionService : IDisposable
     public DetectionService(DetectionStore store, Func<Size, Bitmap> renderPlayerView,
         Func<Size, RectangleF> getViewRect, Size playerViewSize,
         Func<Size, float> getPixelsPerCell = null,
-        Action<bool> showCalibrationPattern = null,
-        Func<int, ICameraSource> openCamera = null)
+        Action<CalibrationScreen> showCalibrationPattern = null,
+        Func<int, ICameraSource> openCamera = null,
+        Func<SizeF> getScreenSize = null)
     {
+        _getScreenSize = getScreenSize;
         _openCamera = openCamera ?? (index => new OpenCvCameraSource(index));
         _store = store;
         _renderPlayerView = renderPlayerView;
@@ -100,6 +108,7 @@ public sealed class DetectionService : IDisposable
         _detector.LensCenterXFrac = settings.LensCenterXFrac;
         _detector.LensCenterYFrac = settings.LensCenterYFrac;
         _detector.ExpectedCount = settings.ExpectedFigurines;
+        _detector.Glare = settings.Glare;
         ReconcileCamera();
         DetectionsUpdated?.Invoke();
     }
@@ -127,7 +136,8 @@ public sealed class DetectionService : IDisposable
             float ppc = _getPixelsPerCell?.Invoke(_playerViewSize) ?? 0f;
             var result = new AutoTuner().TuneSensitivity(frame, view, ppc,
                 _settings.LensCenterXFrac, _settings.LensCenterYFrac,
-                _settings.LensDistortionK1, _settings.LensDistortionK2);
+                _settings.LensDistortionK1, _settings.LensDistortionK2, _settings.Glare,
+                _getScreenSize?.Invoke() ?? SizeF.Empty);
             if (!result.Success) return result;
 
             _settings.DiffThreshold = result.DiffThreshold;
@@ -145,7 +155,8 @@ public sealed class DetectionService : IDisposable
     /// <summary>
     /// Runs lens calibration: displays a chessboard on the player view, captures a frame, fits the
     /// lens model (k1,k2 about a solved off-center principal point) against the board's known screen
-    /// corners, writes it into settings, applies it to the live detector, and persists. Restores the
+    /// corners, writes it into settings, applies it to the live detector, and persists. Then does the
+    /// same for the reflections, measured on a black screen (see <see cref="GlareMap"/>). Restores the
     /// normal player view before returning. Call on the UI thread; it stays responsive meanwhile,
     /// which matters because a detection cycle already in flight needs it to finish.
     /// </summary>
@@ -162,15 +173,7 @@ public sealed class DetectionService : IDisposable
         try
         {
             ReconcileCamera(); // grab frames fast, whatever the detection interval is
-            var shownAtUtc = DateTime.UtcNow;
-            _showCalibrationPattern(true);
-            // Wait for a frame the camera grabbed at least CalibrationSettleMs AFTER the board went
-            // up — long enough for the screen to repaint and the (latency-buffered) camera to
-            // actually film the board. Grabbing the latest frame immediately returns the pre-board
-            // image ("chessboard not found").
-            using var frame = await Task.Run(() =>
-                TryGetFrameAfter(shownAtUtc.AddMilliseconds(CalibrationSettleMs),
-                    CalibrationCaptureTimeoutMs, out var f) ? f : null);
+            using var frame = await FilmCalibrationScreen(CalibrationScreen.Board, CalibrationSettleMs);
             if (frame == null)
                 return new LensCalibrationResult
                 {
@@ -180,11 +183,11 @@ public sealed class DetectionService : IDisposable
 
             // Drawn here, not in the background: the marker bitmaps are shared with the player view.
             using var boardBmp = new Bitmap(_playerViewSize.Width, _playerViewSize.Height);
+            var screenSize = _getScreenSize?.Invoke() ?? SizeF.Empty;
             using (var g = Graphics.FromImage(boardBmp))
-                CalibrationPatternRenderer.DrawCalibrationBoard(g,
-                    new SizeF(_playerViewSize.Width, _playerViewSize.Height));
+                CalibrationPatternRenderer.DrawCalibrationBoard(g, _playerViewSize, screenSize);
 
-            var result = await Task.Run(() => FitLens(frame, boardBmp));
+            var result = await Task.Run(() => FitLens(frame, boardBmp, screenSize));
             if (!result.Success || _disposed) return result;
 
             _settings.LensCenterXFrac = result.Cx;
@@ -196,23 +199,75 @@ public sealed class DetectionService : IDisposable
             _detector.LensDistortionK1 = result.K1;
             _detector.LensDistortionK2 = result.K2;
             _settings.Save();
+
+            // Only now: finding the whole board has shown that the table is clear. A mini on the black
+            // screen would be taken for a reflection and hidden from then on.
+            result.Message += await MeasureGlareAsync(frame);
             DetectionsUpdated?.Invoke();
             return result;
         }
         finally
         {
-            _showCalibrationPattern(false);
+            _showCalibrationPattern(CalibrationScreen.None);
             _lastProcessUtc = DateTime.UtcNow; // let the board leave the screen before detecting again
             _calibrating = false;
             if (!_disposed) ReconcileCamera();
         }
     }
 
-    private LensCalibrationResult FitLens(Mat frame, Bitmap boardBmp)
+    /// <summary>Shows a calibration screen and returns a frame of it (null on timeout, caller disposes).
+    /// Waits for a frame the camera grabbed at least <paramref name="settleMs"/> AFTER the screen went
+    /// up — long enough for it to repaint and the (latency-buffered) camera to actually film it.
+    /// Grabbing the latest frame immediately returns the image from before.</summary>
+    private Task<Mat> FilmCalibrationScreen(CalibrationScreen screen, int settleMs)
+    {
+        var shownAtUtc = DateTime.UtcNow;
+        _showCalibrationPattern(screen);
+        return Task.Run(() => TryGetFrameAfter(shownAtUtc.AddMilliseconds(settleMs),
+            CalibrationCaptureTimeoutMs, out var f) ? f : null);
+    }
+
+    /// <summary>Measures the reflections, applies and persists them. Returns the outcome, to add to the
+    /// lens calibration's message. <paramref name="board"/> is the frame the lens was fitted to: it
+    /// shows where the markers are.</summary>
+    private async Task<string> MeasureGlareAsync(Mat board)
+    {
+        using var black = await FilmCalibrationScreen(CalibrationScreen.Black, BlackScreenSettleMs);
+        using var detector = new FigurineDetector
+        {
+            LensDistortionK1 = _settings.LensDistortionK1,
+            LensDistortionK2 = _settings.LensDistortionK2,
+            LensCenterXFrac = _settings.LensCenterXFrac,
+            LensCenterYFrac = _settings.LensCenterYFrac
+        };
+        var glare = black == null ? null : await Task.Run(() => detector.MeasureGlare(black, board, _playerViewSize));
+        // A marker can be unreadable in one frame and fine in the next.
+        for (int i = 0; i < MarkerRetries && black != null && glare == null && !_disposed; i++)
+        {
+            using var again = await FilmCalibrationScreen(CalibrationScreen.Board, CalibrationSettleMs);
+            glare = await Task.Run(() => detector.MeasureGlare(black, again, _playerViewSize));
+        }
+        if (_disposed) return "";
+        if (black == null) return ", but reflections were not measured: no fresh camera frame — retry";
+
+        // Without a new measurement the old one goes too: it belongs to the old lens model and light.
+        _settings.Glare = glare;
+        _detector.Glare = glare;
+        _settings.Save();
+        return glare == null
+            ? ", but reflections were not measured: a corner marker could not be read — retry"
+            : $", reflections on {100 * glare.Coverage:F0}% of the screen";
+    }
+
+    private LensCalibrationResult FitLens(Mat frame, Bitmap boardBmp, SizeF screenSize)
     {
         var known = CalibrationPatternRenderer.GetBoardCorners(
             new SizeF(_playerViewSize.Width, _playerViewSize.Height), out var rc);
-        var result = new LensCalibrator().Calibrate(frame, known, rc);
+        // How big the markers are depends on the screen, so without its size their corners are unknown.
+        float sx = _playerViewSize.Width / screenSize.Width, sy = _playerViewSize.Height / screenSize.Height;
+        var markers = screenSize.IsEmpty ? null : MarkerRenderer.GetMarkerCorners(screenSize).ToDictionary(m => m.Key,
+            m => Array.ConvertAll(m.Value, p => new PointF(p.X * sx, p.Y * sy)));
+        var result = new LensCalibrator().Calibrate(frame, known, rc, markers);
         if (!result.Success) return result;
 
         // Verification overlay: warp the just-captured frame with the fitted model over the
@@ -421,6 +476,7 @@ public sealed class DetectionService : IDisposable
         var viewRect = _getViewRect(_playerViewSize);
         // Grid scale (px per 2.5 cm cell) for whole-cell radius snapping; 0 disables it.
         _detector.PixelsPerCell = _getPixelsPerCell?.Invoke(_playerViewSize) ?? 0f;
+        _detector.ScreenSize = _getScreenSize?.Invoke() ?? SizeF.Empty;
         // Crops are produced when the overlay will draw them (ShowFigurines) or the preview
         // window is showing its own crop montage.
         _detector.ProduceCrops = _previewActive || (settings.ShowFigurines);

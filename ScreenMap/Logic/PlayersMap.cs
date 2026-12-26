@@ -176,7 +176,7 @@ public class PlayersMap : IDisposable
         if (_mapInfo.CellSize <= 0)
         {
             g.DrawImage(_playersImage, 0, 0);
-            DrawCornerFiducials(g, outputSize);
+            DrawCornerFiducials(g, outputSize, ScreenSize);
             return;
         }
 
@@ -214,7 +214,7 @@ public class PlayersMap : IDisposable
         }
         if (includeDetections) DrawDetectionOverlay(g, zoomX);
         g.ResetTransform();
-        DrawCornerFiducials(g, outputSize);
+        DrawCornerFiducials(g, outputSize, ScreenSize);
     }
 
     private void DrawDetectionOverlay(Graphics g, float zoomX)
@@ -248,8 +248,8 @@ public class PlayersMap : IDisposable
         g.CompositingMode = prev;
     }
 
-    private static void DrawCornerFiducials(Graphics g, SizeF clientSize)
-        => MarkerRenderer.DrawCornerFiducials(g, clientSize);
+    private static void DrawCornerFiducials(Graphics g, SizeF outputSize, SizeF screenSize)
+        => MarkerRenderer.DrawCornerFiducials(g, outputSize, screenSize);
 
     public Bitmap RenderSnapshot(Size size, bool includeDetections = true)
     {
@@ -263,6 +263,9 @@ public class PlayersMap : IDisposable
         RenderToGraphics(g, worldRect, size, includeDetections);
         return bitmap;
     }
+
+    /// <summary>Size in pixels of the player screen, from its last paint.</summary>
+    public SizeF ScreenSize => _lastClientSize;
 
     /// <summary>The world rect shown on the player screen (from its last paint), falling
     /// back to the requested size at 96 DPI if the player view has not painted yet.</summary>

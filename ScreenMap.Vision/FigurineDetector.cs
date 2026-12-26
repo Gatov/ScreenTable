@@ -23,6 +23,10 @@ public sealed class FigurineDetector : IDisposable
 
     // Reusable scratch buffers — avoid per-cycle allocations.
     private Mat _warped;
+    private Mat _addedLight;
+    private Mat _mapDetail;
+    private Mat _filmedDetail;
+    private Mat _measuredLight; // null without a glare map for this camera position
     private Mat _playerMat;
     private Mat _diff;
     private Mat _blur;
@@ -39,7 +43,18 @@ public sealed class FigurineDetector : IDisposable
     // An object also takes in the pixels right around it that exceed this part of DiffThreshold.
     private const double OutlineThresholdFrac = 0.6;
     // Pixels kept clear around a fiducial, for its halo and small alignment errors.
-    private const int FiducialMarginPx = 12;
+    private const int FiducialMarginPx = 4;
+    // Part of a mini's size that must be visible at first when it stands in measured light or leans over a marker.
+    private const float PartlySeenSizeFrac = 0.6f;
+    // Across this many pixels, the edge of a mini loses at least this much of the light it adds to the
+    // map (0-255). Measured: light minis 55-100, a mirrored lamp 25-40.
+    private const int EdgeWidthPx = 6;
+    private const float MinEdgeDrop = 48;
+    // Glare adds light, but the map stays visible through it: its detail then matches the map at least
+    // this well. Measured: light minis 0.24-0.31, sharp reflections 0.82-0.96.
+    private const double MinSeeThroughMatch = 0.6;
+    // How far the filmed map may be off, in pixels, when its detail is compared.
+    private const int DetailShiftPx = 4;
 
     /// <summary>Min blob size in pixels — used only on the no-grid fallback (see
     /// <see cref="PixelsPerCell"/>).</summary>
@@ -93,6 +108,14 @@ public sealed class FigurineDetector : IDisposable
 
     /// <summary>Principal point Y as a fraction of frame height (0..1). 0.5 = frame center.</summary>
     public double LensCenterYFrac { get; set; } = 0.5;
+
+    /// <summary>Size in pixels of the player screen that the camera films. Its markers are smaller,
+    /// compared to the whole picture, than those of a low-resolution view, so this tells how much of
+    /// the map they really cover. Empty: the same size as the reference view.</summary>
+    public System.Drawing.SizeF ScreenSize { get; set; }
+
+    /// <summary>Where the screen mirrors lamps and windows, or null when that was never measured.</summary>
+    public GlareMap Glare { get; set; }
 
     /// <summary>When set, <see cref="Detect"/> also crops each detected figurine out of the
     /// aligned frame into <see cref="LastCrops"/>. Off by default so the overlay-only path
@@ -186,8 +209,21 @@ public sealed class FigurineDetector : IDisposable
         double gDelta = playerMean.Val1 - warpMean.Val1;
         double rDelta = playerMean.Val2 - warpMean.Val2;
         Cv2.Add(_warped, new Scalar(bDelta, gDelta, rDelta), _warped);
+        CompareLightAndDetail();
 
-        DiffFromNearbyMapColors(_warped, _playerMat, EdgeRelaxationRadius, _diff);
+        // From another camera position the reflections are elsewhere, so an old glare map would only hide minis.
+        var glare = Glare;
+        _measuredLight?.Dispose();
+        _measuredLight = glare != null && glare.IsValidFor(src, workingFrame.Size())
+            ? glare.Render(_warped.Size()) : null;
+        DiffFromNearbyMapColors(_warped, _playerMat, _measuredLight, EdgeRelaxationRadius, _diff);
+
+        // The fiducials (centered on the reference markers, wherever they are) always differ between the
+        // rendered view and the camera frame. They go before the blur, which would smear them over
+        // minis standing next to them. The markers align the picture, so it fits best right here and
+        // little more than the fiducial itself has to go.
+        int fiducialHalf = MarkerRenderer.GetFiducialHalfExtent(new SizeF(dstW, dstH), ScreenSize) + FiducialMarginPx;
+        MaskAround(_diff, refCenters.Values, fiducialHalf);
 
         // Low-pass before diff: smooths out the high-frequency appearance differences
         // between a digital map and a photo of it (bloom, screen texture, sub-pixel
@@ -207,11 +243,7 @@ public sealed class FigurineDetector : IDisposable
         // were the dominant false positives.
         MaskOutsideQuad(_thresh, refCenters.Values);
 
-        // Mask out the fiducial regions (centered on the reference markers, wherever they
-        // are) — those always differ between the rendered view and the warped camera frame.
-        // Minis standing next to a fiducial must stay visible, so blank little more than the
-        // fiducial itself. Raise the margin if marker-halo false positives appear at corners.
-        int fiducialHalf = MarkerRenderer.GetFiducialHalfExtent(new SizeF(dstW, dstH)) + FiducialMarginPx;
+        // Raise the margin if marker-halo false positives appear at corners.
         MaskAround(_thresh, refCenters.Values, fiducialHalf);
 
         // Apply a Closing operation to bridge gaps and connect fragmented reflections of a single figurine
@@ -243,7 +275,7 @@ public sealed class FigurineDetector : IDisposable
             float rawRadius = radius;
             double area = Cv2.ContourArea(hull);
             double fill = radius > 0 ? area / (Math.PI * radius * radius) : 0;
-            float score = MeanColorDistanceV2(_playerMat, _warped, hull);
+            float score = MeanColorDistanceV2(hull);
             double cells = PixelsPerCell > 0 ? 2.0 * radius / PixelsPerCell : 0;
 
             totalConf += Math.Abs(score) * area;
@@ -448,7 +480,11 @@ public sealed class FigurineDetector : IDisposable
         {
             var hull = Cv2.ConvexHull(c);
             Cv2.MinEnclosingCircle(hull, out _, out float radius);
-            return IsBigEnough(hull, radius) && MeanColorDistanceV2(_playerMat, _warped, hull) >= 0;
+            // Measured light hides the pale parts of a mini, and a marker the part that leans over it, so
+            // less of it may be seen at first. The completed outline still has to be big enough.
+            bool partlySeen = StandsInMeasuredLight(hull) || TouchesMarker(hull, fiducials, fiducialHalf);
+            float seen = partlySeen ? radius / PartlySeenSizeFrac : radius;
+            return IsBigEnough(hull, seen) && MeanColorDistanceV2(hull) >= 0;
         });
         if (minis.Length == 0) return minis;
 
@@ -471,6 +507,14 @@ public sealed class FigurineDetector : IDisposable
         Cv2.FindContours(found, out var completed, out _,
             RetrievalModes.External, ContourApproximationModes.ApproxSimple);
         return completed;
+    }
+
+    private static bool TouchesMarker(OpenCvSharp.Point[] hull, IEnumerable<Point2f> fiducials, int fiducialHalf)
+    {
+        const int gap = 5; // the blur wears away the edge along the ignored area
+        var box = Cv2.BoundingRect(hull);
+        int half = fiducialHalf + gap;
+        return fiducials.Any(c => box.IntersectsWith(new Rect((int)c.X - half, (int)c.Y - half, 2 * half, 2 * half)));
     }
 
     private bool IsBigEnough(OpenCvSharp.Point[] hull, float radius) => PixelsPerCell > 0
@@ -621,49 +665,72 @@ public sealed class FigurineDetector : IDisposable
     /// (own scratch Mats) so it never races the live Detect buffers.</summary>
     public Bitmap RenderAlignmentOverlay(Mat frame, Bitmap referenceView)
     {
-        if (frame == null || frame.Empty() || referenceView == null) return null;
+        if (referenceView == null) return null;
+        using var warped = AlignToView(frame, frame, referenceView.Size, out _);
+        if (warped == null) return null;
 
-        Mat working = frame;
-        Mat undistortScratch = null;
-        if (Math.Abs(LensDistortionK1) > 0.001 || Math.Abs(LensDistortionK2) > 0.001)
-        {
-            undistortScratch = new Mat();
-            Undistort(frame, undistortScratch, LensCenterXFrac, LensCenterYFrac,
-                LensDistortionK1, LensDistortionK2);
-            working = undistortScratch;
-        }
-        try
-        {
-            var src = DetectMarkerCenters(working);
-            if (src.Count < ArucoMarkers.MarkerCount) return null;
+        using var refMat = BitmapConverter.ToMat(referenceView);
+        using var refBgr = refMat.Channels() == 4
+            ? refMat.CvtColor(ColorConversionCodes.BGRA2BGR) : refMat.Clone();
+        using var blend = new Mat();
+        Cv2.AddWeighted(warped, 0.5, refBgr, 0.5, 0, blend);
+        return BitmapConverter.ToBitmap(blend);
+    }
 
-            int dstW = referenceView.Width, dstH = referenceView.Height;
-            var refCenters = MarkerRenderer.GetFiducialCenters(new SizeF(dstW, dstH));
-            var srcPts = new[] { src[0], src[1], src[2], src[3] };
-            var dstPts = new[] { refCenters[0], refCenters[1], refCenters[2], refCenters[3] };
-            using var h = Cv2.GetPerspectiveTransform(srcPts, dstPts);
-            using var warped = new Mat();
-            Cv2.WarpPerspective(working, warped, h, new OpenCvSharp.Size(dstW, dstH));
+    /// <summary>Measures the reflections on the table from a frame of the empty, black screen (see
+    /// <see cref="CalibrationPatternRenderer.DrawBlackScreen"/>), using this detector's lens model.
+    /// That screen has no markers, so they are read from <paramref name="markerFrame"/>, filmed from
+    /// the same place. Returns null if they aren't all found there. Standalone (own scratch Mats), like
+    /// <see cref="RenderAlignmentOverlay"/>.</summary>
+    public GlareMap MeasureGlare(Mat blackFrame, Mat markerFrame, System.Drawing.Size viewSize)
+    {
+        using var aligned = AlignToView(blackFrame, markerFrame, viewSize, out var markers);
+        if (aligned == null) return null;
+        return GlareMap.Measure(aligned, markers, blackFrame.Size());
+    }
 
-            using var refMat = BitmapConverter.ToMat(referenceView);
-            using var refBgr = refMat.Channels() == 4
-                ? refMat.CvtColor(ColorConversionCodes.BGRA2BGR) : refMat.Clone();
-            using var blend = new Mat();
-            Cv2.AddWeighted(warped, 0.5, refBgr, 0.5, 0, blend);
-            return BitmapConverter.ToBitmap(blend);
-        }
-        finally { undistortScratch?.Dispose(); }
+    /// <summary>Undistorts + warps a frame to player-view geometry in new Mats, or returns null if the
+    /// markers aren't all visible in <paramref name="markerFrame"/>.</summary>
+    private Mat AlignToView(Mat frame, Mat markerFrame, System.Drawing.Size viewSize,
+        out Dictionary<int, Point2f> markers)
+    {
+        markers = null;
+        if (frame == null || frame.Empty() || markerFrame == null || markerFrame.Size() != frame.Size()) return null;
+
+        using (var straight = Straighten(markerFrame))
+            markers = DetectMarkerCenters(straight);
+        if (markers.Count < ArucoMarkers.MarkerCount) return null;
+        using var working = Straighten(frame);
+
+        var refCenters = MarkerRenderer.GetFiducialCenters(viewSize);
+        var srcPts = new[] { markers[0], markers[1], markers[2], markers[3] };
+        var dstPts = new[] { refCenters[0], refCenters[1], refCenters[2], refCenters[3] };
+        using var h = Cv2.GetPerspectiveTransform(srcPts, dstPts);
+        var warped = new Mat();
+        Cv2.WarpPerspective(working, warped, h, new OpenCvSharp.Size(viewSize.Width, viewSize.Height));
+        return warped;
+    }
+
+    /// <summary>The frame without lens distortion, as a new Mat.</summary>
+    private Mat Straighten(Mat frame)
+    {
+        if (Math.Abs(LensDistortionK1) <= 0.001 && Math.Abs(LensDistortionK2) <= 0.001) return frame.Clone();
+        var straight = new Mat();
+        Undistort(frame, straight, LensCenterXFrac, LensCenterYFrac, LensDistortionK1, LensDistortionK2);
+        return straight;
     }
 
     /// <summary>For each filmed pixel, the difference (largest of B, G, R) to the most similar map
     /// color within <paramref name="radius"/>. It must be a color the map really has there: allowing
     /// the range between the darkest and brightest one instead accepts nearly any color over
-    /// lettering, which hides the parts of a mini that stand on it.</summary>
-    private static void DiffFromNearbyMapColors(Mat filmed, Mat map, int radius, Mat diff)
+    /// lettering, which hides the parts of a mini that stand on it. <paramref name="light"/>, if any,
+    /// is the light reflections add: a pixel brighter than the map by up to that much is still map.</summary>
+    private static void DiffFromNearbyMapColors(Mat filmed, Mat map, Mat light, int radius, Mat diff)
     {
         using var padded = new Mat();
         Cv2.CopyMakeBorder(map, padded, radius, radius, radius, radius, BorderTypes.Replicate);
         using var channelDiff = new Mat();
+        using var darker = new Mat();
         using var shiftDiff = new Mat();
         diff.SetTo(Scalar.White);
         for (int dy = -radius; dy <= radius; dy++)
@@ -671,7 +738,14 @@ public sealed class FigurineDetector : IDisposable
             {
                 if (dx * dx + dy * dy > radius * radius + 1) continue;
                 using var shifted = new Mat(padded, new Rect(radius + dx, radius + dy, map.Cols, map.Rows));
-                Cv2.Absdiff(filmed, shifted, channelDiff);
+                if (light == null) Cv2.Absdiff(filmed, shifted, channelDiff);
+                else
+                {
+                    Cv2.Subtract(filmed, shifted, channelDiff); // zero where the map is brighter
+                    Cv2.Subtract(channelDiff, light, channelDiff);
+                    Cv2.Subtract(shifted, filmed, darker);
+                    Cv2.Max(channelDiff, darker, channelDiff);
+                }
                 Mat[] channels = Cv2.Split(channelDiff);
                 Cv2.Max(channels[0], channels[1], shiftDiff);
                 Cv2.Max(shiftDiff, channels[2], shiftDiff);
@@ -726,8 +800,9 @@ public sealed class FigurineDetector : IDisposable
     /// Computes the Euclidean distance between the average color of the reference map and the average color of the camera frame
     /// within the given contour.
     /// </summary>
-    private static float MeanColorDistanceV2(Mat refMat, Mat warpedMat, OpenCvSharp.Point[] contour)
+    private float MeanColorDistanceV2(OpenCvSharp.Point[] contour)
     {
+        Mat refMat = _playerMat, warpedMat = _warped;
         var rect = Cv2.BoundingRect(contour).Intersect(new Rect(0, 0, refMat.Cols, refMat.Rows));
         if (rect.Width <= 0 || rect.Height <= 0) return 0f;
 
@@ -771,29 +846,104 @@ public sealed class FigurineDetector : IDisposable
 
         float hueDiff = Math.Min(Math.Abs(hWarp - hRef), 180 - Math.Abs(hWarp - hRef));
 
-        // If the blob is noticeably brighter than the map...
-        if (vWarp > vRef + 15)
-        {
-            // Only compare hue if both colors are somewhat saturated (otherwise hue is random noise)
-            if (sWarp > 30 && refHsv.Get<Vec3b>(0, 0).Item1 > 30)
-            {
-                if (hueDiff < 25)
-                {
-                    // It's brighter and has a similar hue -> likely screen bloom or reflection
-                    baseScore -= 1000;
-                }
-            }
-        }
+        // Brighter than the map with a similar hue -> likely screen bloom or reflection.
+        // Only compare hue if both colors are somewhat saturated (otherwise hue is random noise).
+        bool looksLikeBloom = vWarp > vRef + 15 && sWarp > 30 && refVec.Item1 > 30 && hueDiff < 25;
 
-        // Penalty 2: White/warm-white glare (high brightness, low/medium saturation).
-        // Since we are averaging over the convex hull (which includes the figurine's dark shadow),
-        // a real figurine will never average out to extremely bright white.
-        if (vWarp > 180 && sWarp < 80)
-        {
+        // White/warm-white glare (high brightness, low/medium saturation).
+        bool looksLikeWhiteGlare = vWarp > 180 && sWarp < 80;
+
+        // A light mini on a dark map has the same colors as glare, but it ends abruptly and hides the map.
+        // Measured light was taken off already, and it blurs the edge of a mini that stands in it.
+        if ((looksLikeBloom || looksLikeWhiteGlare)
+            && (!StandsInMeasuredLight(contour) && !HasSharpEdge(contour) || MapShowsThrough(contour)))
             baseScore -= 1000;
-        }
 
         return baseScore;
+    }
+
+    private bool StandsInMeasuredLight(OpenCvSharp.Point[] contour)
+    {
+        if (_measuredLight == null) return false;
+        var box = Cv2.BoundingRect(contour).Intersect(new Rect(0, 0, _measuredLight.Cols, _measuredLight.Rows));
+        if (box.Width <= 0 || box.Height <= 0) return false;
+        using var mask = new Mat(box.Height, box.Width, MatType.CV_8UC1, Scalar.Black);
+        Cv2.FillPoly(mask, new[] { Array.ConvertAll(contour, p => p - box.Location) }, Scalar.White);
+        using var light = new Mat(_measuredLight, box);
+        var mean = Cv2.Mean(light, mask);
+        return Math.Max(mean.Val0, Math.Max(mean.Val1, mean.Val2)) >= GlareMap.WeakestReflection;
+    }
+
+    /// <summary>Tells a light mini from glare. Going outwards from the middle of the blob, the light
+    /// added to the map stops within a few pixels at the edge of a mini, but fades slowly in glare.
+    /// The median over all directions ignores the few sharp streaks a mirrored lamp has.</summary>
+    private bool HasSharpEdge(OpenCvSharp.Point[] contour)
+    {
+        const int directions = 48;
+        Cv2.MinEnclosingCircle(contour, out var center, out float radius);
+
+        float AddedLight(double angle, double distance) => _addedLight.At<float>(
+            Math.Clamp((int)(center.Y + Math.Sin(angle) * distance), 0, _addedLight.Rows - 1),
+            Math.Clamp((int)(center.X + Math.Cos(angle) * distance), 0, _addedLight.Cols - 1));
+
+        var steepest = new float[directions];
+        for (int i = 0; i < directions; i++)
+        {
+            double angle = 2 * Math.PI * i / directions;
+            for (double r = radius * 0.3; r < radius * 1.25; r++)
+                steepest[i] = Math.Max(steepest[i], AddedLight(angle, r) - AddedLight(angle, r + EdgeWidthPx));
+        }
+        Array.Sort(steepest);
+        return steepest[directions / 2] >= MinEdgeDrop;
+    }
+
+    /// <summary>Tells whether the map's own detail is still visible inside the blob, as it is under
+    /// glare and is not under a mini.</summary>
+    private bool MapShowsThrough(OpenCvSharp.Point[] contour)
+    {
+        var inside = new Rect(DetailShiftPx, DetailShiftPx,
+            _mapDetail.Cols - 2 * DetailShiftPx, _mapDetail.Rows - 2 * DetailShiftPx);
+        var box = Cv2.BoundingRect(contour).Intersect(inside);
+        if (box.Width <= 0 || box.Height <= 0) return false;
+
+        using var mask = new Mat(box.Height, box.Width, MatType.CV_32FC1, Scalar.Black);
+        Cv2.FillPoly(mask, new[] { Array.ConvertAll(contour, p => p - box.Location) }, Scalar.All(1));
+
+        using var filmed = new Mat(_filmedDetail, box);
+        using var map = new Mat(_mapDetail, new Rect(box.X - DetailShiftPx, box.Y - DetailShiftPx,
+            box.Width + 2 * DetailShiftPx, box.Height + 2 * DetailShiftPx));
+        using var match = new Mat();
+        Cv2.MatchTemplate(map, filmed, match, TemplateMatchModes.CCoeffNormed, mask);
+
+        for (int y = 0; y < match.Rows; y++)
+            for (int x = 0; x < match.Cols; x++)
+                if (match.At<float>(y, x) is >= (float)MinSeeThroughMatch and <= 1.01f) // a flat area gives NaN or infinity
+                    return true;
+        return false;
+    }
+
+    /// <summary>Finds how much brighter the camera sees each pixel than the map is, and the fine detail
+    /// of both pictures without their large light and dark areas.</summary>
+    private void CompareLightAndDetail()
+    {
+        using var filmed = _warped.CvtColor(ColorConversionCodes.BGR2GRAY);
+        using var map = _playerMat.CvtColor(ColorConversionCodes.BGR2GRAY);
+        _addedLight ??= new Mat();
+        Cv2.Subtract(filmed, map, _addedLight, null, (int)MatType.CV_32F);
+        Cv2.GaussianBlur(_addedLight, _addedLight, new OpenCvSharp.Size(0, 0), 2);
+
+        FineDetail(map, _mapDetail ??= new Mat());
+        FineDetail(filmed, _filmedDetail ??= new Mat());
+    }
+
+    private static void FineDetail(Mat gray, Mat detail)
+    {
+        using var fine = new Mat();
+        using var coarse = new Mat();
+        gray.ConvertTo(detail, MatType.CV_32FC1);
+        Cv2.GaussianBlur(detail, fine, new OpenCvSharp.Size(0, 0), 1);
+        Cv2.GaussianBlur(detail, coarse, new OpenCvSharp.Size(0, 0), 6);
+        Cv2.Subtract(fine, coarse, detail);
     }
 
     public void Dispose()
@@ -801,6 +951,10 @@ public sealed class FigurineDetector : IDisposable
         DisposeCrops();
         _arucoDict?.Dispose();
         _warped?.Dispose();
+        _addedLight?.Dispose();
+        _mapDetail?.Dispose();
+        _filmedDetail?.Dispose();
+        _measuredLight?.Dispose();
         _playerMat?.Dispose();
         _diff?.Dispose();
         _blur?.Dispose();

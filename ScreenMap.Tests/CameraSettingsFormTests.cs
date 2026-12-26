@@ -26,9 +26,9 @@ public class CameraSettingsFormTests
     private static IEnumerable<Control> Descendants(Control root) =>
         root.Controls.Cast<Control>().SelectMany(c => Descendants(c).Prepend(c));
 
-    // The min-size slider is the only one that ends at 6 cells.
+    // The min-size slider is the only one that ends at 6 cells. It counts in tenths of a cell.
     private static TrackBar MinSizeSlider(Control form) =>
-        Descendants(form).OfType<TrackBar>().Single(t => t.Maximum == 6);
+        Descendants(form).OfType<TrackBar>().Single(t => t.Maximum == 60);
 
     [Test]
     public void UntouchedSliders_KeepExactTunedValues()
@@ -44,16 +44,17 @@ public class CameraSettingsFormTests
         Assert.That(settings.DiffThreshold, Is.EqualTo(155));
     }
 
-    [Test]
-    public void MovedSlider_ChangesOnlyItsOwnSetting()
+    [TestCase(8, 0.8)]
+    [TestCase(30, 3)]
+    public void MovedSlider_ChangesOnlyItsOwnSetting(int position, double cells)
     {
         var settings = Calibrated();
         using var form = Open(settings);
 
-        MinSizeSlider(form).Value = 3;
+        MinSizeSlider(form).Value = position;
         form.ApplyToSettings();
 
-        Assert.That(settings.MinObjectCells, Is.EqualTo(3));
+        Assert.That(settings.MinObjectCells, Is.EqualTo(cells));
         Assert.That(settings.LensDistortionK1, Is.EqualTo(-0.0123));
     }
 
