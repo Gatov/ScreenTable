@@ -365,7 +365,7 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
             if (crop != null)
             {
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(crop, r);
+                g.DrawImage(crop, d.PictureArea);
             }
             else
             {

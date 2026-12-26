@@ -4,6 +4,8 @@ using System.Linq;
 using NUnit.Framework;
 using OpenCvSharp;
 using OpenCvSharp.Extensions;
+using ScreenMap.Logic;
+using ScreenMap.Logic.Messages;
 using ScreenMap.Vision;
 using Size = System.Drawing.Size;
 
@@ -122,6 +124,33 @@ public class MiniatureDetectionTests
 
             Assert.That(dets.Where(d => System.Math.Abs(d.Center.X - x) < 40 && System.Math.Abs(d.Center.Y - y) < 40), Is.Empty);
         }
+    }
+
+    // The camera films the pink and violet marks much more vividly than they are drawn. At the wall below
+    // the cube, that difference alone has the size and strength of a mini, but the map is still visible.
+    [Test]
+    public void VividMarks_ThatTheMapShowsThrough_AreNotReported()
+    {
+        var (frame, view) = Load("PaintedMarks", "frame-1.jpg", "view-1.png");
+        using var _ = frame;
+        using var __ = view;
+        using var detector = new FigurineDetector
+        {
+            PixelsPerCell = 36, MinObjectCells = 0.8, DiffThreshold = 40, ScreenSize = new SizeF(5120, 2880),
+            ExpectedCount = 100, // no guessing of the count, which hides the false one in some frames
+            LensDistortionK1 = 0.45784, LensDistortionK2 = -1.60531,
+            LensCenterXFrac = 0.51155, LensCenterYFrac = 0.49059
+        };
+
+        detector.Detect(frame, view, out var dets);
+
+        // Measured by eye on the aligned frame. A detection may take in two minis that touch.
+        var minis = new[] { (100, 244), (166, 296), (404, 318), (551, 364), (706, 284), (781, 250) };
+        foreach (var d in dets)
+            Assert.That(minis.Any(m => System.Math.Abs(m.Item1 - d.PictureArea.X - d.PictureArea.Width / 2) < 15
+                    && System.Math.Abs(m.Item2 - d.PictureArea.Y - d.PictureArea.Height / 2) < 15),
+                $"nothing stands at {d.Center}");
+        Assert.That(dets.Length, Is.EqualTo(minis.Length));
     }
 
     [Test]
@@ -270,6 +299,76 @@ public class MiniatureDetectionTests
         Assert.That(dets.Length, Is.EqualTo(1));
         Assert.That(dets[0].Center.X, Is.EqualTo(x).Within(6));
         Assert.That(dets[0].Center.Y, Is.EqualTo(y).Within(6));
+    }
+
+    // The camera is below and looks at the middle, so the near edge of the base is the lowest part of the
+    // picture, and the part closest to the middle. It touches the screen, so it is filmed where it really is.
+    [TestCase(480, 200)]
+    [TestCase(300, 270)]
+    [TestCase(700, 230)]
+    [TestCase(480, 45, Description = "the picture is cut off by the edge of the screen")]
+    public void PictureOfAMini_IsDrawnWhereTheMiniIs(int x, int y)
+    {
+        const int radius = 20;
+        using var map = new PlayersMap();
+        using (var image = new Bitmap(1200, 800))
+        using (var file = new MemoryStream())
+        {
+            using (var g = Graphics.FromImage(image)) g.Clear(Color.FromArgb(60, 60, 60));
+            image.Save(file, System.Drawing.Imaging.ImageFormat.Png);
+            file.Position = 0;
+            map.Initialize(file, "map");
+        }
+        map.UpdateGrid(new GridDataMessage(0, 0, 96));
+        map.SetGridVisible(false);
+        map.CenterAt(new PointF(600, 400));
+        map.RevealAll();
+        using (var screen = new Bitmap(View.Width, View.Height))
+        {
+            screen.SetResolution(96, 96); // one map pixel is one view pixel
+            using var g = Graphics.FromImage(screen);
+            map.OnPaint(g, View);
+        }
+
+        using var film = FilmFromTheSide(x, y, radius);
+        using var camera = new StillCamera(film);
+        using var store = new DetectionStore();
+        map.SetDetectionOverlay(store, () => true);
+        using (var service = new DetectionService(store, TestSceneView, map.GetSnapshotViewRect, View, _ => 44f,
+                   openCamera: _ => camera))
+        {
+            service.Apply(new CameraSettings { Enabled = true, IntervalSeconds = 0.5 });
+            Assert.That(() => store.Snapshot().Length, Is.EqualTo(1).After(4000, 20));
+        }
+
+        using var picture = map.RenderSnapshot(View);
+        var yellow = (from py in Enumerable.Range(0, View.Height)
+                      from px in Enumerable.Range(0, View.Width)
+                      let c = picture.GetPixel(px, py)
+                      where c.R > 150 && c.G > 120 && c.B < 100
+                      select new System.Drawing.Point(px, py)).ToArray();
+        Assert.That(yellow, Is.Not.Empty, "the picture is drawn");
+        Assert.That(yellow.Max(p => p.Y), Is.EqualTo(y + radius).Within(2), "near edge of the base");
+        if (x <= 480) Assert.That(yellow.Max(p => p.X), Is.EqualTo(x + radius).Within(2), "right edge of the base");
+        if (x >= 480) Assert.That(yellow.Min(p => p.X), Is.EqualTo(x - radius).Within(2), "left edge of the base");
+    }
+
+    private static Bitmap TestSceneView(Size size) => TestSceneRenderer.RenderScene(size);
+
+    private sealed class StillCamera(Mat picture) : ICameraSource
+    {
+        private readonly Mat _buffer = new();
+        public bool IsOpen => true;
+
+        public bool TryGrab(out Mat frame)
+        {
+            picture.CopyTo(_buffer);
+            frame = _buffer;
+            return true;
+        }
+
+        public void SetExposureLock(bool locked) { }
+        public void Dispose() { }
     }
 
     [Test]

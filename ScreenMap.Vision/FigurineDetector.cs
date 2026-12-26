@@ -50,8 +50,8 @@ public sealed class FigurineDetector : IDisposable
     // map (0-255). Measured: light minis 55-100, a mirrored lamp 25-40.
     private const int EdgeWidthPx = 6;
     private const float MinEdgeDrop = 48;
-    // Glare adds light, but the map stays visible through it: its detail then matches the map at least
-    // this well. Measured: light minis 0.24-0.31, sharp reflections 0.82-0.96.
+    // Where nothing stands on the map, its detail matches the filmed one at least this well.
+    // Measured: minis up to 0.55, sharp reflections and vivid colors 0.82-0.99.
     private const double MinSeeThroughMatch = 0.6;
     // How far the filmed map may be off, in pixels, when its detail is compared.
     private const int DetailShiftPx = 4;
@@ -384,20 +384,20 @@ public sealed class FigurineDetector : IDisposable
             rawRadii.Add(candidates[i].rawRadius);
             fillRatios.Add(candidates[i].fill);
         }
-        var seenAt = list.ToArray(); // what the camera sees, which is what the crops must show
         detections = new FigurineDetection[keep];
         for (int i = 0; i < keep; i++)
         {
             var d = list[i];
             var stands = CameraPose.BasePosition(candidates[i].outline,
                 new Point2f(d.Center.X, d.Center.Y), belowCamera);
-            detections[i] = new FigurineDetection(new PointF(stands.X, stands.Y), d.Radius, d.Score);
+            detections[i] = new FigurineDetection(new PointF(stands.X, stands.Y), d.Radius, d.Score,
+                PictureArea(d)); // what the camera sees, which is what the picture must show
         }
         LastRawRadii = rawRadii.ToArray();
         LastFillRatios = fillRatios.ToArray();
 
         if (ProduceCrops && detections.Length > 0)
-            LastCrops = CropDetections(seenAt);
+            LastCrops = Array.ConvertAll(detections, TakePicture);
 
         return DetectStatus.Ok;
     }
@@ -431,37 +431,38 @@ public sealed class FigurineDetector : IDisposable
         return max; // no cliff found within the window -> ceiling (or all, if fewer).
     }
 
-    /// <summary>Cuts each detection out of the aligned frame as a circular-masked crop.
-    /// Detections are in the warped/reference coordinate space, so they index <see cref="_warped"/>
-    /// directly.</summary>
+    /// <summary>The square around what the camera sees of a mini. It can reach past the edge of the frame.</summary>
+    private static RectangleF PictureArea(FigurineDetection seenAt)
+    {
+        int r = (int)Math.Ceiling(seenAt.Radius);
+        return new RectangleF((int)Math.Round(seenAt.Center.X) - r, (int)Math.Round(seenAt.Center.Y) - r, r * 2, r * 2);
+    }
+
+    /// <summary>Cuts a mini out of the most recent aligned frame as a circular-masked crop the size of its
+    /// <see cref="FigurineDetection.PictureArea"/>. The caller disposes it.</summary>
     // TODO: crops are taken from the deskewed/aligned frame. To show the figurine in true
     // camera perspective, invert the perspective transform (h) and crop the raw cameraFrame.
-    private Mat[] CropDetections(FigurineDetection[] detections)
+    public Mat TakePicture(FigurineDetection detection)
     {
-        var bounds = new Rect(0, 0, _warped.Cols, _warped.Rows);
-        var crops = new Mat[detections.Length];
-        for (int i = 0; i < detections.Length; i++)
-        {
-            var d = detections[i];
-            int r = (int)Math.Ceiling(d.Radius);
-            int cx = (int)Math.Round(d.Center.X);
-            int cy = (int)Math.Round(d.Center.Y);
-            var roi = new Rect(cx - r, cy - r, r * 2, r * 2).Intersect(bounds);
-            if (roi.Width <= 0 || roi.Height <= 0) { crops[i] = new Mat(); continue; }
+        var area = new Rect((int)detection.PictureArea.X, (int)detection.PictureArea.Y,
+            (int)detection.PictureArea.Width, (int)detection.PictureArea.Height);
+        // BGRA crop: color from the frame, alpha = the circular mask. Outside the disc and the frame it
+        // stays fully zero (transparent) so the map shows through when drawn on the overlay.
+        var crop = new Mat(area.Height, area.Width, MatType.CV_8UC4, Scalar.All(0));
+        var visible = area.Intersect(new Rect(0, 0, _warped.Cols, _warped.Rows));
+        if (visible.Width <= 0 || visible.Height <= 0) return crop;
 
-            using var region = new Mat(_warped, roi);
-            using var mask = new Mat(roi.Height, roi.Width, MatType.CV_8UC1, Scalar.Black);
-            Cv2.Circle(mask, new OpenCvSharp.Point(cx - roi.X, cy - roi.Y), r, Scalar.White, -1);
-            // BGRA crop: color from the frame, alpha = the circular mask. Outside the disc
-            // stays fully zero (transparent) so the map shows through when drawn on the overlay.
-            using var bgra = new Mat();
-            Cv2.CvtColor(region, bgra, ColorConversionCodes.BGR2BGRA);
-            Cv2.InsertChannel(mask, bgra, 3);
-            var masked = new Mat(roi.Height, roi.Width, MatType.CV_8UC4, Scalar.All(0));
-            bgra.CopyTo(masked, mask);
-            crops[i] = masked;
-        }
-        return crops;
+        using var mask = new Mat(area.Height, area.Width, MatType.CV_8UC1, Scalar.Black);
+        Cv2.Circle(mask, area.Width / 2, area.Height / 2, area.Width / 2, Scalar.White, -1);
+        var inCrop = new Rect(visible.X - area.X, visible.Y - area.Y, visible.Width, visible.Height);
+        using var region = new Mat(_warped, visible);
+        using var visibleMask = new Mat(mask, inCrop);
+        using var bgra = new Mat();
+        Cv2.CvtColor(region, bgra, ColorConversionCodes.BGR2BGRA);
+        Cv2.InsertChannel(visibleMask, bgra, 3);
+        using var target = new Mat(crop, inCrop);
+        bgra.CopyTo(target, visibleMask);
+        return crop;
     }
 
     private void DisposeCrops()
@@ -853,10 +854,12 @@ public sealed class FigurineDetector : IDisposable
         // White/warm-white glare (high brightness, low/medium saturation).
         bool looksLikeWhiteGlare = vWarp > 180 && sWarp < 80;
 
-        // A light mini on a dark map has the same colors as glare, but it ends abruptly and hides the map.
+        // Whatever its color, a mini hides the map. Where the map is visible, only its colors are off: by
+        // glare, or because the camera films vivid colors differently than they are drawn.
+        // A light mini on a dark map has the same colors as glare, but it ends abruptly.
         // Measured light was taken off already, and it blurs the edge of a mini that stands in it.
-        if ((looksLikeBloom || looksLikeWhiteGlare)
-            && (!StandsInMeasuredLight(contour) && !HasSharpEdge(contour) || MapShowsThrough(contour)))
+        if (MapShowsThrough(contour)
+            || (looksLikeBloom || looksLikeWhiteGlare) && !StandsInMeasuredLight(contour) && !HasSharpEdge(contour))
             baseScore -= 1000;
 
         return baseScore;
@@ -898,7 +901,7 @@ public sealed class FigurineDetector : IDisposable
     }
 
     /// <summary>Tells whether the map's own detail is still visible inside the blob, as it is under
-    /// glare and is not under a mini.</summary>
+    /// glare or in a wrong color, and is not under a mini.</summary>
     private bool MapShowsThrough(OpenCvSharp.Point[] contour)
     {
         var inside = new Rect(DetailShiftPx, DetailShiftPx,

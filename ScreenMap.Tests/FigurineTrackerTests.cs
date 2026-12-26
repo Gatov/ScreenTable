@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Linq;
 using NUnit.Framework;
+using OpenCvSharp;
 using ScreenMap.Vision;
 
 namespace ScreenMap.Tests;
@@ -59,6 +60,54 @@ public class FigurineTrackerTests
         var x = See(tracker, At(105, 100))[0].Detection.Center.X;
 
         Assert.That(x, Is.InRange(100, 102));
+    }
+
+    // Its outline is found a little differently in every frame.
+    [Test]
+    public void StandingMini_StaysExactlyWhereItWas_WhenTheShiftIsSmall()
+    {
+        using var tracker = new FigurineTracker();
+        FigurineDetection Seen(float dx, float dy, float dr) => new(new PointF(100 + dx, 100 + dy), 24 + dr, 100,
+            new RectangleF(76 + dx - dr, 76 + dy - dr, 2 * (24 + dr), 2 * (24 + dr)));
+        See(tracker, Seen(0, 0, 0));
+        var first = See(tracker, Seen(0, 0, 0)).Single().Detection;
+
+        foreach (var (dx, dy, dr) in new[] { (3, 0, 2), (-4, 1, -2), (0, 5, 3), (2, -4, 0) })
+        {
+            var now = See(tracker, Seen(dx, dy, dr)).Single().Detection;
+
+            Assert.That(now.Center, Is.EqualTo(first.Center));
+            Assert.That(now.Radius, Is.EqualTo(first.Radius));
+            Assert.That(now.PictureArea, Is.EqualTo(first.PictureArea));
+        }
+    }
+
+    [Test]
+    public void StandingMini_GetsANewPictureOfTheSamePlace()
+    {
+        using var tracker = new FigurineTracker();
+        tracker.Update(new[] { At(100, 100) }, _ => new Mat(1, 1, MatType.CV_8UC1, new Scalar(1)), Cell);
+        PointF takenAt = default;
+
+        var mini = tracker.Update(new[] { At(104, 100) }, d =>
+        {
+            takenAt = d.Center;
+            return new Mat(1, 1, MatType.CV_8UC1, new Scalar(2));
+        }, Cell).Single();
+
+        Assert.That(mini.Crop.At<byte>(0, 0), Is.EqualTo(2));
+        Assert.That(takenAt, Is.EqualTo(new PointF(100, 100)));
+    }
+
+    [Test]
+    public void MiniPushedSlowly_IsNotLeftBehind()
+    {
+        using var tracker = new FigurineTracker();
+        for (int x = 100; x <= 140; x++) See(tracker, At(x, 100));
+
+        var mini = See(tracker, At(140, 100)).Single();
+
+        Assert.That(mini.Detection.Center.X, Is.EqualTo(140).Within(6));
     }
 
     [Test]

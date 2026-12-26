@@ -236,7 +236,7 @@ public class PlayersMap : IDisposable
             if (crop != null)
             {
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(crop, r);
+                g.DrawImage(crop, d.PictureArea);
             }
             else
             {

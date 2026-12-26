@@ -477,18 +477,18 @@ public sealed class DetectionService : IDisposable
         // Grid scale (px per 2.5 cm cell) for whole-cell radius snapping; 0 disables it.
         _detector.PixelsPerCell = _getPixelsPerCell?.Invoke(_playerViewSize) ?? 0f;
         _detector.ScreenSize = _getScreenSize?.Invoke() ?? SizeF.Empty;
-        // Crops are produced when the overlay will draw them (ShowFigurines) or the preview
+        // Pictures are taken when the overlay will draw them (ShowFigurines) or the preview
         // window is showing its own crop montage.
-        _detector.ProduceCrops = _previewActive || (settings.ShowFigurines);
+        bool takePictures = _previewActive || settings.ShowFigurines;
         var result = _detector.Detect(frame, playerView, out var dets);
         switch (result)
         {
             case DetectStatus.Ok:
-                var minis = _tracker.Update(dets, _detector.LastCrops, _detector.PixelsPerCell);
+                var minis = _tracker.Update(dets, takePictures ? _detector.TakePicture : null, _detector.PixelsPerCell);
                 var translated = TranslateToUnscaled(Array.ConvertAll(minis, m => m.Detection),
                     viewRect, _playerViewSize);
                 Bitmap[] cropBmps = Array.Empty<Bitmap>();
-                if (_detector.ProduceCrops)
+                if (takePictures)
                 {
                     var crops = Array.ConvertAll(minis, m => m.Crop);
                     PublishCrops(crops);                 // Mats for the preview window
@@ -518,7 +518,9 @@ public sealed class DetectionService : IDisposable
             var d = dets[i];
             result[i] = new FigurineDetection(
                 new PointF(view.X + d.Center.X * sx, view.Y + d.Center.Y * sy),
-                d.Radius * rs);
+                d.Radius * rs, pictureArea:
+                new RectangleF(view.X + d.PictureArea.X * sx, view.Y + d.PictureArea.Y * sy,
+                    d.PictureArea.Width * sx, d.PictureArea.Height * sy));
         }
         return result;
     }
@@ -574,7 +576,7 @@ public sealed class DetectionService : IDisposable
         }
     }
 
-    // Owns its own clones — the detector reuses/disposes LastCrops on the next cycle.
+    // Owns its own clones — the tracker disposes a mini's crop when it takes a new one.
     private void PublishCrops(Mat[] crops)
     {
         lock (_cropLock)

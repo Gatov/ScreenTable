@@ -19,9 +19,9 @@ public sealed class FigurineTracker : IDisposable
 {
     private const int SightingsToConfirm = 2;
     private const int MissesAllowed = 2;
-    // Movement below this part of the radius is measurement noise.
+    // The outline of a standing mini is found a little differently in every frame. A change of place or
+    // size below this part of the radius is ignored.
     private const float JitterFrac = 0.25f;
-    private const float JitterWeight = 0.3f;
 
     private sealed class Track
     {
@@ -40,9 +40,11 @@ public sealed class FigurineTracker : IDisposable
     public bool Settled => _tracks.TrueForAll(t => t.Confirmed && t.Misses == 0);
 
     /// <summary>Takes in the detections of one frame and returns the minis now on the table.</summary>
-    /// <param name="crops">Pictures matching <paramref name="detections"/>, or null. They are copied.</param>
+    /// <param name="takePicture">Cuts a mini's picture out of this frame, or null for no pictures. It gets
+    /// the place the mini is reported at, so the picture is new even when the place is not.</param>
     /// <param name="cellPx">Size of a grid cell in detection pixels, or 0 if unknown.</param>
-    public TrackedFigurine[] Update(FigurineDetection[] detections, Mat[] crops, float cellPx)
+    public TrackedFigurine[] Update(FigurineDetection[] detections, Func<FigurineDetection, Mat> takePicture,
+        float cellPx)
     {
         var pairs = from track in _tracks
                     from index in Enumerable.Range(0, detections.Length)
@@ -60,7 +62,7 @@ public sealed class FigurineTracker : IDisposable
             track.Detection = Steady(track.Detection, detections[index]);
             track.Sightings++;
             track.Misses = 0;
-            SetCrop(track, crops, index);
+            SetCrop(track, takePicture);
         }
 
         foreach (var track in _tracks)
@@ -75,7 +77,7 @@ public sealed class FigurineTracker : IDisposable
         {
             if (usedDetections.Contains(i)) continue;
             var track = new Track { Id = _nextId++, Detection = detections[i], Sightings = 1 };
-            SetCrop(track, crops, i);
+            SetCrop(track, takePicture);
             _tracks.Add(track);
         }
 
@@ -85,19 +87,17 @@ public sealed class FigurineTracker : IDisposable
 
     private static FigurineDetection Steady(FigurineDetection old, FigurineDetection seen)
     {
-        if (Distance(old.Center, seen.Center) > JitterFrac * old.Radius) return seen;
-        float Blend(float a, float b) => a + (b - a) * JitterWeight;
-        return new FigurineDetection(
-            new PointF(Blend(old.Center.X, seen.Center.X), Blend(old.Center.Y, seen.Center.Y)),
-            Blend(old.Radius, seen.Radius), seen.Score);
+        float noise = JitterFrac * old.Radius;
+        // The old place is kept as it is, not averaged, so a slow push adds up and is noticed.
+        return Distance(old.Center, seen.Center) > noise || Math.Abs(old.Radius - seen.Radius) > noise
+            ? seen
+            : new FigurineDetection(old.Center, old.Radius, seen.Score, old.PictureArea);
     }
 
-    private static void SetCrop(Track track, Mat[] crops, int index)
+    private static void SetCrop(Track track, Func<FigurineDetection, Mat> takePicture)
     {
         track.Crop?.Dispose();
-        track.Crop = crops != null && index < crops.Length && crops[index] != null && !crops[index].Empty()
-            ? crops[index].Clone()
-            : null;
+        track.Crop = takePicture?.Invoke(track.Detection);
     }
 
     private static float Distance(PointF a, PointF b) => MathF.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
