@@ -8,7 +8,7 @@ using System.Windows.Forms;
 using NUnit.Framework;
 using ScreenMap.Controls;
 using ScreenMap.Logic;
-using ScreenTable.Tools;
+using ScreenMap.Logic.Tools;
 
 namespace ScreenMap.Tests;
 
@@ -89,7 +89,7 @@ public class MagnifierLensTests
     {
         using var map = new GmMap();
         map.LoadMap(_mapFile);
-        using var tool = new ToolCalibrate(map);
+        var tool = new ToolCalibrate(map);
         tool.OnMouseDown(new PointF(10, 10), MouseButtons.Left, Keys.None);
         tool.OnMouseMove(new PointF(330, 250), MouseButtons.Left, Keys.None);
         tool.OnMouseUp(new PointF(330, 250), MouseButtons.Left, Keys.None);
@@ -107,7 +107,7 @@ public class MagnifierLensTests
         using var view = new GmMapView();
         using var map = view.Map;
         view.OpenMap(_mapFile);
-        view.SetGridVisible(false);
+        view.Map.SetGridVisible(false);
         view.ZoomLevel = zoom;
         var mouse = new MouseEventArgs(MouseButtons.None, 0, (int)(100 * zoom), (int)(120 * zoom), 0);
 

@@ -113,7 +113,7 @@ public class UndoTests
     {
         var start = State(_table);
         using var view = new GmMapView();
-        using var tool = new DefaultTool(Gm, view);
+        var tool = new DefaultTool(Gm, view);
         tool.OnMouseDown(new PointF(150, 200), MouseButtons.Left, Keys.None);
         for (int x = 160; x <= 250; x += 10)
             tool.OnMouseMove(new PointF(x, 200), MouseButtons.Left, Keys.None);

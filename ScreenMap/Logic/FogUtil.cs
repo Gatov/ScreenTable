@@ -21,22 +21,16 @@ public static class FogUtil
         }
         return new TextureBrush(texture);
     }
-    public static double CalculateDistance(PointF p1, PointF p2)
-    {
-        float dx = p2.X - p1.X;
-        float dy = p2.Y - p1.Y;
-        return Math.Sqrt(dx * dx + dy * dy);
-    }
 
-    public static RectangleF RectByCenter(this PointF center, int size)
+    public static RectangleF RectByCenter(this PointF center, float size)
     {
         return new RectangleF(center.X - size / 2F, center.Y - size / 2F, size, size);
     }
 
-    public static float Distance(this PointF point1, PointF point2)
+    public static double Distance(this PointF point1, PointF point2)
     {
         float dx = point2.X - point1.X;
         float dy = point2.Y - point1.Y;
-        return (float)Math.Sqrt(dx * dx + dy * dy);
+        return Math.Sqrt(dx * dx + dy * dy);
     }
 }

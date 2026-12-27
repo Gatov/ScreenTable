@@ -20,7 +20,6 @@ public class PlayersMap : IDisposable
     private MapInfo _mapInfo = new MapInfo();
     private SolidBrush _hideBrush;
     private float _zoomFactor = 1; 
-    private bool _updateRect = false;
     private PointF _centerUnscaled = new PointF(200,200);
     private float _lastDpiX = 90;
     private float _lastDpiY = 90;
@@ -43,17 +42,12 @@ public class PlayersMap : IDisposable
 
     public void Initialize(Stream mapStream, string name)
     {
-        _playersImage?.Dispose();
-        _revealBrush?.Dispose();
-        _revealTexture?.Dispose();
-        _semiRevealBrush?.Dispose();
-        _semiRevealTexture?.Dispose();
-        _hideBrush?.Dispose();
-        _originalMap?.Dispose();
-
+        Dispose(); // the previous map's pictures
         _mapInfo.Marks.Clear(); // they belong to the previous map
         _originalMap = Image.FromStream(mapStream);
-        InitializePlayerImage(_originalMap);
+        _playersImage = new Bitmap(_originalMap.Width, _originalMap.Height, PixelFormat.Format32bppArgb);
+        using (Graphics g = Graphics.FromImage(_playersImage))
+            g.Clear(_fogOfWar);
         InitializeBrushes(_originalMap);
         NotifyUpdate();
         Name = name;
@@ -66,7 +60,7 @@ public class PlayersMap : IDisposable
             OnRectUpdated?.Invoke(RectangleF.Empty);
         else
         {
-            var rectInOriginal = GetViewAreaInOriginal();
+            var rectInOriginal = GetViewArea();
             var translated = rc.Value.Translate(-rectInOriginal.X, -rectInOriginal.Y);
             var scaledRect = translated.Scale(ZoomX, ZoomY);
             OnRectUpdated?.Invoke(scaledRect);
@@ -74,18 +68,9 @@ public class PlayersMap : IDisposable
     }
     
 
-    private void InitializePlayerImage(Image newMap)
-    {
-        _playersImage = new Bitmap(newMap.Width, newMap.Height, PixelFormat.Format32bppArgb);
-        using Graphics g = Graphics.FromImage(_playersImage);
-        using var brush = new SolidBrush( _fogOfWar);
-        g.FillRectangle(brush, 0,0, _playersImage.Width, _playersImage.Height);
-        NotifyUpdate();
-    }
-    
     public void RevealAt(PointF unscaledPoint, float brushSize, bool revealAtReveal)
     {
-        var rect = new RectangleF(unscaledPoint.X - brushSize / 2f, unscaledPoint.Y - brushSize / 2f, brushSize, brushSize);
+        var rect = unscaledPoint.RectByCenter(brushSize);
         using (Graphics g = Graphics.FromImage(_playersImage))
             DrawStroke(g, rect, revealAtReveal);
 
@@ -145,68 +130,50 @@ public class PlayersMap : IDisposable
         // The player screen is what the detection camera films — it must NEVER show the
         // detection overlay, or the circles get filmed back in and pollute detection.
         // The overlay is added only off-screen for the web/GM (RenderSnapshot).
-        var worldRect = _mapInfo.CellSize > 0
-            ? ComputeViewRect(clientSize, g.DpiX, g.DpiY)
-            : RectangleF.Empty;
-        RenderToGraphics(g, worldRect, clientSize, includeDetections: false, asFilmed: false);
+        RenderToGraphics(g, clientSize, includeDetections: false, asFilmed: false);
     }
 
-    /// <summary>The map rectangle (in unscaled map pixels) currently shown on the player
-    /// screen for the given client size and DPI. Depends only on zoom/center, so any
-    /// output resolution that renders this same rect shows the identical map extent.</summary>
-    private RectangleF ComputeViewRect(SizeF clientSize, float dpiX, float dpiY)
-    {
-        float zoomX = dpiX / _mapInfo.CellSize * _zoomFactor;
-        float zoomY = dpiY / _mapInfo.CellSize * _zoomFactor;
-        float viewWidth = clientSize.Width / zoomX;
-        float viewHeight = clientSize.Height / zoomY;
-        return new RectangleF(
-            _centerUnscaled.X - viewWidth / 2,
-            _centerUnscaled.Y - viewHeight / 2,
-            viewWidth, viewHeight);
-    }
-
-    // Renders the given world rect into an output of the given pixel size. The output
+    // Renders the area on the player screen into an output of the given pixel size. The output
     // resolution is decoupled from the map extent, so a low-res snapshot shows exactly the
     // same region as the full-res player screen — essential for the detector to align the
     // warped camera frame against this reference.
-    private void RenderToGraphics(Graphics g, RectangleF worldRect, SizeF outputSize, bool includeDetections,
-        bool asFilmed)
+    private void RenderToGraphics(Graphics g, SizeF outputSize, bool includeDetections, bool asFilmed)
     {
         if (_playersImage == null) return;
         if (_mapInfo.CellSize <= 0)
         {
             g.DrawImage(_playersImage, 0, 0);
-            DrawCornerFiducials(g, outputSize, ScreenSize);
+            MarkerRenderer.DrawCornerFiducials(g, outputSize, ScreenSize);
             return;
         }
 
-        float zoomX = outputSize.Width / worldRect.Width;
-        float zoomY = outputSize.Height / worldRect.Height;
-        var rectInOriginal = worldRect;
+        var area = GetViewArea();
+        float zoomX = outputSize.Width / area.Width;
+        float zoomY = outputSize.Height / area.Height;
 
         g.ScaleTransform(zoomX, zoomY);
-        g.TranslateTransform(-rectInOriginal.X, -rectInOriginal.Y);
+        g.TranslateTransform(-area.X, -area.Y);
         g.CompositingMode = CompositingMode.SourceOver;
         g.CompositingQuality = CompositingQuality.HighQuality;
         g.InterpolationMode = InterpolationMode.NearestNeighbor;
-        g.DrawImage(_playersImage, rectInOriginal, rectInOriginal, GraphicsUnit.Pixel);
+        g.DrawImage(_playersImage, area, area, GraphicsUnit.Pixel);
         foreach (var mark in _mapInfo.Marks)
         {
             var markColor = Color.FromArgb(mark.ArgbColor);
             using var brush = new SolidBrush(markColor);
-            g.FillEllipse(brush, new PointF(mark.X, mark.Y).RectByCenter(mark.Radius));
+            g.FillEllipse(brush, mark.Bounds);
             using var pen = new Pen(Color.FromArgb(200, markColor), 1f / zoomX);
-            g.DrawEllipse(pen, new PointF(mark.X, mark.Y).RectByCenter(mark.Radius));
+            g.DrawEllipse(pen, mark.Bounds);
         }
-        if (_showGrid && _mapInfo.CellSize > 0)
+        if (_showGrid)
         {
-            if (asFilmed) DrawGridAsFilmed(g, rectInOriginal);
-            else DrawGrid(g, rectInOriginal, zoomX, zoomY);
+            if (asFilmed) DrawGridAsFilmed(g, area);
+            else DrawGrid(g, area, zoomX, zoomY);
         }
-        if (includeDetections) DrawDetectionOverlay(g, zoomX);
+        if (includeDetections)
+            DetectionOverlay.Draw(g, _detectionStore, _showFigurines, Math.Max(1f / zoomX, 0.5f));
         g.ResetTransform();
-        DrawCornerFiducials(g, outputSize, ScreenSize);
+        MarkerRenderer.DrawCornerFiducials(g, outputSize, ScreenSize);
     }
 
     private void DrawGrid(Graphics g, RectangleF area, float zoomX, float zoomY)
@@ -245,40 +212,6 @@ public class PlayersMap : IDisposable
     // In map pixels, for a picture with the given number of pixels per map pixel.
     private float GridLineWidth(float zoom) => Math.Min(1.5f, 3f / zoom) * _gridStyle.Thickness;
 
-    private void DrawDetectionOverlay(Graphics g, float zoomX)
-    {
-        if (_detectionStore == null) return;
-        var (dets, crops) = _detectionStore.SnapshotFrame();
-        if (dets.Length == 0) return;
-        bool figs = _showFigurines != null && _showFigurines();
-        var prev = g.CompositingMode;
-        var prevInterp = g.InterpolationMode;
-        g.CompositingMode = CompositingMode.SourceOver;
-        using var fill = new SolidBrush(Color.FromArgb(80, Color.LimeGreen));
-        using var pen = new Pen(Color.FromArgb(220, Color.LimeGreen), Math.Max(1f / zoomX, 0.5f));
-        for (int i = 0; i < dets.Length; i++)
-        {
-            var d = dets[i];
-            var r = new RectangleF(d.Center.X - d.Radius, d.Center.Y - d.Radius, d.Radius * 2, d.Radius * 2);
-            var crop = figs && i < crops.Length ? crops[i] : null;
-            if (crop != null)
-            {
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(crop, d.PictureArea);
-            }
-            else
-            {
-                g.FillEllipse(fill, r);
-                g.DrawEllipse(pen, r);
-            }
-        }
-        g.InterpolationMode = prevInterp;
-        g.CompositingMode = prev;
-    }
-
-    private static void DrawCornerFiducials(Graphics g, SizeF outputSize, SizeF screenSize)
-        => MarkerRenderer.DrawCornerFiducials(g, outputSize, screenSize);
-
     /// <param name="includeDetections">False for the picture that the detector compares with the filmed screen.</param>
     public Bitmap RenderSnapshot(Size size, bool includeDetections = true)
     {
@@ -286,66 +219,34 @@ public class PlayersMap : IDisposable
         var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bitmap);
         g.Clear(Color.Black);
-        // Render the SAME map extent the player screen currently shows, scaled into this
-        // bitmap — so the detector's reference aligns with the warped camera frame.
-        var worldRect = _mapInfo.CellSize > 0 ? LiveViewRect(size) : RectangleF.Empty;
-        RenderToGraphics(g, worldRect, size, includeDetections, asFilmed: !includeDetections);
+        RenderToGraphics(g, size, includeDetections, asFilmed: !includeDetections);
         return bitmap;
     }
 
     /// <summary>Size in pixels of the player screen, from its last paint.</summary>
     public SizeF ScreenSize => _lastClientSize;
 
-    /// <summary>The world rect shown on the player screen (from its last paint), falling
-    /// back to the requested size at 96 DPI if the player view has not painted yet.</summary>
-    private RectangleF LiveViewRect(Size fallback)
-    {
-        var client = _lastClientSize.Width > 0 ? _lastClientSize : new SizeF(fallback.Width, fallback.Height);
-        float dpiX = _lastDpiX > 0 ? _lastDpiX : 96f;
-        float dpiY = _lastDpiY > 0 ? _lastDpiY : 96f;
-        return ComputeViewRect(client, dpiX, dpiY);
-    }
-
-    /// <summary>
-    /// Returns the rectangle (in unscaled map coordinates) that would be rendered
-    /// when calling RenderSnapshot at the given size. Returns Empty if no map is loaded
-    /// or CellSize is invalid.
-    /// </summary>
-    public RectangleF GetSnapshotViewRect(Size size)
-    {
-        if (_playersImage == null || _mapInfo.CellSize <= 0) return RectangleF.Empty;
-        // Must match what RenderSnapshot renders, so detections translate back correctly.
-        return LiveViewRect(size);
-    }
+    /// <summary>The map area shown in a snapshot, in map pixels, whatever its size. Empty when no map is
+    /// loaded or CellSize is invalid.</summary>
+    public RectangleF GetSnapshotViewRect() =>
+        _playersImage == null || _mapInfo.CellSize <= 0 ? RectangleF.Empty : GetViewArea();
 
     /// <summary>Detection-space pixels for one grid cell (one 2.5 cm token) in a snapshot of the
     /// given size — i.e. CellSize scaled by the snapshot's zoom. Returns 0 when no map/grid, so the
-    /// detector falls back to pixel-area sizing. Averages the two axes (they differ only under
-    /// anisotropic DPI).</summary>
+    /// detector falls back to pixel-area sizing. Averages the two axes: they differ when the snapshot
+    /// aspect differs from that of the player view.</summary>
     public float PixelsPerCell(Size snapshotSize)
     {
-        var (x, y) = PixelsPerCellXY(snapshotSize);
-        return (x + y) / 2f;
-    }
-
-    // The axes diverge when the snapshot aspect differs from the live player-view aspect
-    // (the snapshot then renders cells non-square).
-    private (float x, float y) PixelsPerCellXY(Size snapshotSize)
-    {
-        if (_playersImage == null || _mapInfo.CellSize <= 0) return (0f, 0f);
-        var worldRect = LiveViewRect(snapshotSize);
-        if (worldRect.Width <= 0 || worldRect.Height <= 0) return (0f, 0f);
-        float zx = snapshotSize.Width / worldRect.Width;
-        float zy = snapshotSize.Height / worldRect.Height;
-        return (zx * _mapInfo.CellSize, zy * _mapInfo.CellSize);
+        var area = GetSnapshotViewRect();
+        if (area.Width <= 0 || area.Height <= 0) return 0f;
+        return (snapshotSize.Width / area.Width + snapshotSize.Height / area.Height) / 2f * _mapInfo.CellSize;
     }
 
     /// <summary>Where a snapshot of the given size shows grid lines, or null when it shows none.</summary>
     public GridLines? GetSnapshotGrid(Size snapshotSize)
     {
-        if (!_showGrid || _playersImage == null || _mapInfo.CellSize <= 0) return null;
-        var area = LiveViewRect(snapshotSize);
-        if (area.Width <= 0 || area.Height <= 0) return null;
+        var area = GetSnapshotViewRect();
+        if (!_showGrid || area.Width <= 0 || area.Height <= 0) return null;
         float zoomX = snapshotSize.Width / area.Width, zoomY = snapshotSize.Height / area.Height;
         return new GridLines((_mapInfo.OffsetX - area.X) * zoomX, (_mapInfo.OffsetY - area.Y) * zoomY,
             _mapInfo.CellSize * zoomX, _mapInfo.CellSize * zoomY, GridLineWidth(ZoomX) * zoomX);
@@ -363,10 +264,12 @@ public class PlayersMap : IDisposable
         NotifyUpdate();
     }
 
-    private RectangleF GetViewAreaInOriginal()
+    /// <summary>The map area on the player screen, in map pixels. It depends only on zoom, center and the
+    /// last paint, so a picture of any size that shows this area covers the same part of the map.</summary>
+    private RectangleF GetViewArea()
     {
-        var width = _lastClientSize.Width/ZoomX;
-        var height = _lastClientSize.Height/ZoomY;
+        var width = _lastClientSize.Width / ZoomX;
+        var height = _lastClientSize.Height / ZoomY;
         return new RectangleF(_centerUnscaled.X - width / 2, _centerUnscaled.Y - height / 2, width, height);
     }
 
@@ -410,10 +313,10 @@ public class PlayersMap : IDisposable
     private void PublishViewArea()
     {
         if (_playersImage == null || _mapInfo.CellSize <= 0) return;
-        var area = GetViewAreaInOriginal();
+        var area = GetViewArea();
         if (area == _publishedViewArea) return;
         _publishedViewArea = area;
-        OnMessage?.Invoke(new ClientRectangleMessage(){Rectangle = area});
+        OnMessage?.Invoke(new ClientRectangleMessage(area));
     }
 
     public void UpdateGrid(GridDataMessage gridData)
@@ -432,30 +335,14 @@ public class PlayersMap : IDisposable
         PublishViewArea();
     }
 
-    public void MarkAt(MarkAtMessage markAt)
+    public void AddMark(Mark mark)
     {
-        if (markAt.Radius == 0) // remove
-        {
-            int idx = _mapInfo.Marks.FindLastIndex(x => x.Id == markAt.Id);
-            if (idx >= 0)
-            {
-                var old = _mapInfo.Marks[idx];
-                _mapInfo.Marks.RemoveAt(idx);
-                NotifyUpdate(old.AsPoint.RectByCenter(old.Radius));
-            }
-        }
-        else
-        {
-            var mark = new Mark()
-            {
-                Id = markAt.Id,
-                Radius = markAt.Radius,
-                X = markAt.Location.X,
-                Y = markAt.Location.Y,
-                ArgbColor = markAt.ArgbColor
-            };
-            _mapInfo.Marks.Add(mark);
-            NotifyUpdate(mark.AsPoint.RectByCenter(mark.Radius));
-        }
+        _mapInfo.Marks.Add(mark);
+        NotifyUpdate(mark.Bounds);
+    }
+
+    public void RemoveMark(Mark mark)
+    {
+        if (_mapInfo.Marks.Remove(mark)) NotifyUpdate(mark.Bounds);
     }
 }

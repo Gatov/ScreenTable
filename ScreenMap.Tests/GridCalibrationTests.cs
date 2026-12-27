@@ -7,7 +7,7 @@ using System.Windows.Forms;
 using NUnit.Framework;
 using ScreenMap.Controls;
 using ScreenMap.Logic;
-using ScreenTable.Tools;
+using ScreenMap.Logic.Tools;
 
 namespace ScreenMap.Tests;
 
@@ -35,7 +35,6 @@ public class GridCalibrationTests
     [TearDown]
     public void TearDown()
     {
-        _tool.Dispose();
         _map.Dispose();
         Directory.Delete(_dir, true);
     }

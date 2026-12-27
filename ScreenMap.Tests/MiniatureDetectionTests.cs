@@ -388,7 +388,7 @@ public class MiniatureDetectionTests
         using var camera = new StillCamera(film);
         using var store = new DetectionStore();
         map.SetDetectionOverlay(store, () => true);
-        using (var service = new DetectionService(store, TestSceneView, map.GetSnapshotViewRect, View, _ => 44f,
+        using (var service = new DetectionService(store, TestSceneView, _ => map.GetSnapshotViewRect(), View, _ => 44f,
                    openCamera: _ => camera))
         {
             service.Apply(new CameraSettings { Enabled = true, IntervalSeconds = 0.5 });

@@ -1,11 +1,10 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
-using DevExpress.Utils.Drawing;
 
 namespace ScreenMap.Logic;
 
-public interface ITool : IDisposable
+public interface ITool
 {
     void OnMouseDown(PointF unscaledPos, MouseButtons buttons, Keys modifiers);
     void OnMouseUp(PointF unscaledPos, MouseButtons buttons, Keys modifiers);

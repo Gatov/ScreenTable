@@ -1,7 +1,6 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
-using System.Windows.Input;
 using ScreenMap.Controls;
 
 namespace ScreenMap.Logic.Tools;
@@ -14,7 +13,6 @@ public class MarkingTool : DefaultTool
         Color.DimGray
     };
     private int CurrentBrushIndex = 0;
-    private PointF _lastKnownLocation;
 
     public MarkingTool(GmMap gmMap, IZoomable view) : base(gmMap, view)
     {
@@ -41,7 +39,7 @@ public class MarkingTool : DefaultTool
     {
         int shift = ticks / 120;
         CurrentBrushIndex = (_colors.Length +CurrentBrushIndex+ shift % _colors.Length) % _colors.Length;
-        Invalidate(_lastKnownLocation.RectByCenter(BrushSize));
+        InvalidateBrush();
     }
     public override void OnPaint(Graphics graphics, Point unscaledCursorPoint)
     {
@@ -60,9 +58,7 @@ public class MarkingTool : DefaultTool
 
     public override void OnMouseMove(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
     {
-        Invalidate(_lastKnownLocation.RectByCenter(BrushSize));
-        _lastKnownLocation = unscaledPos;
-        Invalidate(_lastKnownLocation.RectByCenter(BrushSize));
+        MoveBrush(unscaledPos);
     }
     public override string Hint => "LMB to add mark, Ctrl-LMB to remove, MWheel to change color, Alt-drag to move the map";
 }

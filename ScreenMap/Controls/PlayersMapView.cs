@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Linq;
 using System.Windows.Forms;
 using ScreenMap.Logic;
 using ScreenMap.Vision;
@@ -8,7 +7,7 @@ using ScreenMap.Vision;
 
 namespace ScreenMap.Controls;
 
-public partial class PlayersMapView : UserControl
+public class PlayersMapView : UserControl
 {
     private PlayersMap _map;
 
@@ -19,10 +18,9 @@ public partial class PlayersMapView : UserControl
 
     public PlayersMapView()
     {
-        InitializeComponent();
+        AutoScaleMode = AutoScaleMode.Font;
         DoubleBuffered = true;
         Paint+= OnPaint;
-        Load += OnLoad;
         SizeChanged += (sender, args) => UpdateVisibleArea();
     }
     
@@ -37,7 +35,6 @@ public partial class PlayersMapView : UserControl
 
         _map.OnRectUpdated += SafeUpdate;
 
-        DoubleBuffered = true;
         UpdateVisibleArea();
     }
 
@@ -64,21 +61,8 @@ public partial class PlayersMapView : UserControl
                 CalibrationPatternRenderer.DrawBlackScreen(e.Graphics, ClientSize);
                 return;
         }
-        if (_map != null)
-        {
-            _map.OnPaint(e.Graphics, ClientSize);
-        }
+        _map?.OnPaint(e.Graphics, ClientSize);
     }
-    private void OnLoad(object sender, EventArgs e)
-    {
-        if (Screen.AllScreens.Length > 1)
-        {
-            var secondary = Screen.AllScreens.First(x => !x.Primary);
-            Location = secondary.Bounds.Location;
-            //Bounds = secondary.Bounds;
-        }
-    }
-
 
     protected override void OnPaintBackground(PaintEventArgs e)
     { // no background painting

@@ -16,12 +16,10 @@ namespace ScreenMap.Logic;
 /// </summary>
 public class GmMap : IDisposable
 {
-    private Image _originalImage;
-    private Image _scaledImage;
-    private Bitmap _scaledGmOverlay;
+    private Image _image;
+    private Bitmap _fog;
     private MapInfo _mapInfo;
     
-    private float _scale;
     private RectangleF _lastSeenClientrect;
     private int _nextMarkId;
     private bool _showGrid = true;
@@ -31,16 +29,10 @@ public class GmMap : IDisposable
     private FogEdit _stroke; // the edit that the current mouse stroke adds to
     private bool _strokeOpen;
     private readonly Color _gmFog = Color.FromArgb(200, Color.Gray);
-    private const float MaxWidth = 4096;
-    private const float MaxHeight = 3000;
     public event Action<MapMessage> OnMessage;
-    public Size Size => _scaledImage?.Size??new Size(1024,1000);
+    public Size Size => _image?.Size ?? new Size(1024,1000);
 
-    public MapInfo Info
-    {
-        get => _mapInfo;
-        set => _mapInfo = value;
-    }
+    public MapInfo Info => _mapInfo;
 
     public event Action<RectangleF> OnRectUpdated;
 
@@ -64,7 +56,7 @@ public class GmMap : IDisposable
     {
         // Everything that can fail on a bad file happens before the current map is touched.
         var jsonFile = GenerateMapInfoFilename(filename);
-        var newInfo = LoadMapInfo(filename);
+        var newInfo = LoadMapInfo(filename, jsonFile);
         var data = File.ReadAllBytes(newInfo.FileName);
         var newMap = OpenImage(newInfo.FileName);
 
@@ -75,26 +67,18 @@ public class GmMap : IDisposable
             _mapInfo = newInfo;
             OnMessage?.Invoke(new NewImageMessage(Path.GetFileNameWithoutExtension(_mapInfo.FileName), data));
 
-            if (!ReferenceEquals(_scaledImage, _originalImage))
-                _scaledImage?.Dispose();
-            _originalImage?.Dispose();
-            _scaledGmOverlay?.Dispose();
-
-            _originalImage = newMap;
-            //_scale = Math.Min(1,Math.Min(MaxWidth / newMap.Width, MaxHeight / newMap.Height));
-            _scale = 1;
-            //_scaledImage = new Bitmap(newMap, (int)Math.Ceiling(newMap.Width*_scale), (int)Math.Ceiling(newMap.Height*_scale));
-            _scaledImage = _originalImage;
+            Dispose(); // the previous map's pictures
+            _image = newMap;
+            _fog = new Bitmap(newMap.Width, newMap.Height, PixelFormat.Format32bppArgb); // painted by RestoreFog
             UpdateInfo();
             if (_mapInfo.Center == MapInfo.UnsetCenter)
                 _mapInfo.Center = new Point(newMap.Width / 2, newMap.Height / 2);
             CenterAt(_mapInfo.Center);
-            OnMessage?.Invoke(new ZoomMessage { Zoom = _mapInfo.PlayerZoom });
-            InitializeGmOverlay(newMap);
+            OnMessage?.Invoke(new ZoomMessage(_mapInfo.PlayerZoom));
             _mapInfo.History ??= new List<Operation>();
             RestoreFog(MapBounds);
             foreach (var m in _mapInfo.Marks)
-                OnMessage?.Invoke(new MarkAtMessage(m.AsPoint, m.Radius, m.ArgbColor, m.Id));
+                OnMessage?.Invoke(new AddMarkMessage(m));
             _nextMarkId = _mapInfo.Marks.Count > 0 ? _mapInfo.Marks.Max(m => m.Id) : 0;
         }
         finally
@@ -127,7 +111,7 @@ public class GmMap : IDisposable
         Changed?.Invoke();
     }
 
-    private Rectangle MapBounds => new(Point.Empty, _scaledImage.Size);
+    private Rectangle MapBounds => new(Point.Empty, _image.Size);
 
     // Redraws the fog inside the area from the recorded strokes, here and for the players.
     private void RestoreFog(RectangleF changed)
@@ -139,7 +123,7 @@ public class GmMap : IDisposable
 
         var strokes = _mapInfo.History
             .Where(op => op.Type == OperationType.RevealAll || op.Bounds.IntersectsWith(area)).ToList();
-        using (Graphics g = Graphics.FromImage(_scaledGmOverlay))
+        using (Graphics g = Graphics.FromImage(_fog))
         {
             g.SetClip(area);
             g.Clear(_gmFog); // only inside the clip
@@ -153,10 +137,9 @@ public class GmMap : IDisposable
         OnRectUpdated?.Invoke(area);
     }
 
-    private static MapInfo LoadMapInfo(string fileDrop)
+    private static MapInfo LoadMapInfo(string fileDrop, string jsonFile)
     {
         MapInfo mapInfo;
-        var jsonFile = GenerateMapInfoFilename(fileDrop);
         if (File.Exists(jsonFile))
         {
             string text = File.ReadAllText(jsonFile);
@@ -178,35 +161,23 @@ public class GmMap : IDisposable
         return Path.Combine(Path.GetDirectoryName(fileDrop)!, Path.GetFileNameWithoutExtension(fileDrop) + ".json");
     }
 
-    private void InitializeGmOverlay(Image newMap)
-    {
-        _scaledGmOverlay = new Bitmap( (int)Math.Ceiling(newMap.Width*_scale), (int)Math.Ceiling(newMap.Height*_scale),PixelFormat.Format32bppArgb);
-        using Graphics g = Graphics.FromImage(_scaledGmOverlay);
-        g.Clear(_gmFog);
-    }
-
-
-   
-
     public void Dispose()
     {
-        if (!ReferenceEquals(_scaledImage, _originalImage))
-            _scaledImage?.Dispose();
-        _originalImage?.Dispose();
-        _scaledGmOverlay?.Dispose();
+        _image?.Dispose();
+        _fog?.Dispose();
     }
 
     public void RevealAt(PointF unscaledPoint, float brushSize, bool reveal)
     {
-        var rect = new RectangleF(unscaledPoint.X - brushSize / 2f, unscaledPoint.Y - brushSize / 2f, brushSize, brushSize);
-        using (Graphics g = Graphics.FromImage(_scaledGmOverlay))
+        var rect = unscaledPoint.RectByCenter(brushSize);
+        using (Graphics g = Graphics.FromImage(_fog))
             DrawStroke(g, rect, reveal);
         var op = new Operation(){X = unscaledPoint.X, Y = unscaledPoint.Y, 
             Type = reveal?OperationType.RevealAt:OperationType.Hide, Value = (int)brushSize};
         _mapInfo.History.Add(op);
         OnMessage?.Invoke(new RevealAtMessage(unscaledPoint, brushSize, reveal));
         
-        OnRectUpdated?.Invoke(rect);
+        OnRectUpdated?.Invoke(RectangleF.Inflate(rect, 1, 1)); // with room for soft edges
         if (_stroke != null)
             _stroke.Added.Add(op);
         else
@@ -285,8 +256,8 @@ public class GmMap : IDisposable
     /// <summary>Removes all fog. Areas can still be hidden again afterwards.</summary>
     public void RevealAll()
     {
-        if (_scaledGmOverlay == null) return; // no map loaded
-        using (Graphics g = Graphics.FromImage(_scaledGmOverlay))
+        if (_fog == null) return; // no map loaded
+        using (Graphics g = Graphics.FromImage(_fog))
             g.Clear(Color.Transparent);
         // Everything painted before this point no longer matters, except to undo.
         var op = new Operation { Type = OperationType.RevealAll };
@@ -312,14 +283,14 @@ public class GmMap : IDisposable
     private void AddMark(Mark mark)
     {
         _mapInfo.Marks.Add(mark);
-        OnMessage?.Invoke(new MarkAtMessage(mark.AsPoint, mark.Radius, mark.ArgbColor, mark.Id));
-        OnRectUpdated?.Invoke(mark.AsPoint.RectByCenter(mark.Radius));
+        OnMessage?.Invoke(new AddMarkMessage(mark));
+        OnRectUpdated?.Invoke(mark.Bounds);
     }
 
     private void RemoveMark(Mark mark)
     {
         _mapInfo.Marks.Remove(mark);
-        OnMessage?.Invoke(new MarkAtMessage(mark.AsPoint, 0, mark.ArgbColor, mark.Id)); // remove it
+        OnMessage?.Invoke(new RemoveMarkMessage(mark));
         OnRectUpdated?.Invoke(RectangleF.Empty);
     }
 
@@ -340,24 +311,21 @@ public class GmMap : IDisposable
 
     public void Draw(GraphicsCache g, Rectangle unscaledRect, bool drawFog)
     {
-        if (_scaledImage == null) return;
-        var scaledRect = unscaledRect.Scale(_scale);
-        g.DrawImage(_scaledImage, unscaledRect, scaledRect, GraphicsUnit.Pixel);
+        if (_image == null) return;
+        g.DrawImage(_image, unscaledRect, unscaledRect, GraphicsUnit.Pixel);
         if(drawFog)
-            g.DrawImage(_scaledGmOverlay, unscaledRect, scaledRect, GraphicsUnit.Pixel);
+            g.DrawImage(_fog, unscaledRect, unscaledRect, GraphicsUnit.Pixel);
         if (_lastSeenClientrect.IsEmpty == false)
-        {
-            g.DrawRectangle(Pens.Blue, _lastSeenClientrect.Scale(_scale));
-        }
+            g.DrawRectangle(Pens.Blue, _lastSeenClientrect);
 
         g.CompositingMode = CompositingMode.SourceOver;
         foreach (var mark in _mapInfo.Marks)
         {
             using var brush = new SolidBrush(Color.FromArgb(mark.ArgbColor));
-            g.FillEllipse(brush, new PointF(mark.X, mark.Y).RectByCenter(mark.Radius));
+            g.FillEllipse(brush, mark.Bounds);
         }
 
-        if (_showGrid && _mapInfo != null && _mapInfo.CellSize > 0)
+        if (_showGrid && _mapInfo.CellSize > 0)
         {
             var style = new GridStyle(_mapInfo.GridLevel);
             using var pen = new Pen(style.Color, style.Thickness);
@@ -374,12 +342,12 @@ public class GmMap : IDisposable
     /// <summary>Draws the bare map picture inside the area, enlarged, with the area's corner at the location.</summary>
     public void DrawImagePart(Graphics g, Rectangle area, Point location, int scale)
     {
-        if (_scaledImage == null) return;
+        if (_image == null) return;
         var part = Rectangle.Intersect(area, MapBounds);
         if (part.IsEmpty) return;
         var target = new Rectangle(location.X + (part.X - area.X) * scale, location.Y + (part.Y - area.Y) * scale,
             part.Width * scale, part.Height * scale);
-        g.DrawImage(_scaledImage, target, part, GraphicsUnit.Pixel);
+        g.DrawImage(_image, target, part, GraphicsUnit.Pixel);
     }
 
     public void SetGridVisible(bool show)
@@ -406,7 +374,7 @@ public class GmMap : IDisposable
     {
         if (_mapInfo == null) return;
         _mapInfo.PlayerZoom = Math.Max(0.2f, Math.Min(5, _mapInfo.PlayerZoom + ticks / 10F)); // 10%
-        OnMessage?.Invoke(new ZoomMessage { Zoom = _mapInfo.PlayerZoom });
+        OnMessage?.Invoke(new ZoomMessage(_mapInfo.PlayerZoom));
         MarkDirty();
     }
 
@@ -439,7 +407,7 @@ public class GmMap : IDisposable
     {
         if (_mapInfo == null) return;
         _mapInfo.Center = Point.Round(unscaledPos);
-        OnMessage?.Invoke(new CenterAtMessage(){Location = unscaledPos});
+        OnMessage?.Invoke(new CenterAtMessage(unscaledPos));
         MarkDirty();
     }
 
@@ -467,12 +435,8 @@ public class GmMap : IDisposable
 
     public void ProcessMessage(MapMessage msg)
     {
-        switch (msg)
-        {
-            case ClientRectangleMessage clRect: _lastSeenClientrect = clRect.Rectangle; OnRectUpdated?.Invoke(RectangleF.Empty);
-                break; 
-        }
+        if (msg is not ClientRectangleMessage view) return;
+        _lastSeenClientrect = view.Rectangle;
+        OnRectUpdated?.Invoke(RectangleF.Empty);
     }
-
-
 }
