@@ -13,3 +13,7 @@ bld/
 [Ll]ogs/
 
 *.dll
+
+# Personal settings
+*.user
+.claude/settings.local.json
