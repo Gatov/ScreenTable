@@ -5,7 +5,8 @@ namespace ScreenMap.Logic.Messages;
 
 public abstract record MapMessage;
 
-public sealed record NewImageMessage(string Name, byte[] Data) : MapMessage;
+/// <summary>The picture stays the GM's, who disposes it after sending the next one.</summary>
+public sealed record NewImageMessage(string Name, Image Image) : MapMessage;
 
 public sealed record RevealAtMessage(PointF Location, float BrushSize, bool Reveal) : MapMessage;
 

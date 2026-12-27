@@ -2,7 +2,6 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.IO;
 using ScreenMap.Vision;
 using ScreenMap.Logic.Messages;
 namespace ScreenMap.Logic;
@@ -10,7 +9,7 @@ namespace ScreenMap.Logic;
 public class PlayersMap : IDisposable
 {
     private Bitmap _playersImage;
-    private Image _originalMap;
+    private Image _originalMap; // shared with the GM's map, which disposes it
     private TextureBrush _revealBrush;
     private Bitmap _revealTexture;
     private TextureBrush _semiRevealBrush;
@@ -40,11 +39,12 @@ public class PlayersMap : IDisposable
     }
 
 
-    public void Initialize(Stream mapStream, string name)
+    /// <param name="map">Must not be disposed before the next call.</param>
+    public void Initialize(Image map, string name)
     {
         Dispose(); // the previous map's pictures
         _mapInfo.Marks.Clear(); // they belong to the previous map
-        _originalMap = Image.FromStream(mapStream);
+        _originalMap = map;
         _playersImage = new Bitmap(_originalMap.Width, _originalMap.Height, PixelFormat.Format32bppArgb);
         using (Graphics g = Graphics.FromImage(_playersImage))
             g.Clear(_fogOfWar);
@@ -292,7 +292,6 @@ public class PlayersMap : IDisposable
         _semiRevealBrush?.Dispose();
         _semiRevealTexture?.Dispose();
         _hideBrush?.Dispose();
-        _originalMap?.Dispose();
     }
 
     public void CenterAt(PointF centerAtLocation)

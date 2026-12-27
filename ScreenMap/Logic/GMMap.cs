@@ -57,7 +57,6 @@ public class GmMap : IDisposable
         // Everything that can fail on a bad file happens before the current map is touched.
         var jsonFile = GenerateMapInfoFilename(filename);
         var newInfo = LoadMapInfo(filename, jsonFile);
-        var data = File.ReadAllBytes(newInfo.FileName);
         var newMap = OpenImage(newInfo.FileName);
 
         _loading = true;
@@ -65,9 +64,9 @@ public class GmMap : IDisposable
         {
             _jsonFile = jsonFile;
             _mapInfo = newInfo;
-            OnMessage?.Invoke(new NewImageMessage(Path.GetFileNameWithoutExtension(_mapInfo.FileName), data));
+            OnMessage?.Invoke(new NewImageMessage(Path.GetFileNameWithoutExtension(_mapInfo.FileName), newMap));
 
-            Dispose(); // the previous map's pictures
+            Dispose(); // the previous map's pictures, which the players' view no longer uses either
             _image = newMap;
             _fog = new Bitmap(newMap.Width, newMap.Height, PixelFormat.Format32bppArgb); // painted by RestoreFog
             UpdateInfo();

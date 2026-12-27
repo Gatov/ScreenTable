@@ -74,7 +74,7 @@ public class PlayerController
             case AddMarkMessage m: PlayersMap.AddMark(m.Mark); break;
             case RemoveMarkMessage m: PlayersMap.RemoveMark(m.Mark); break;
             case NewImageMessage m:
-                using (var ms = new MemoryStream(m.Data)) PlayersMap.Initialize(ms, m.Name);
+                PlayersMap.Initialize(m.Image, m.Name);
                 _mapView.SetMap(PlayersMap);
                 break;
             case GridDataMessage m: PlayersMap.UpdateGrid(m); break;

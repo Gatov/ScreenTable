@@ -51,14 +51,9 @@ internal static class TestImages
     public static PlayersMap RevealedPlayersMap(int width, int height, Color color, GridDataMessage grid)
     {
         var map = new PlayersMap();
-        using (var image = new Bitmap(width, height))
-        using (var file = new MemoryStream())
-        {
-            using (var g = Graphics.FromImage(image)) g.Clear(color);
-            image.Save(file, System.Drawing.Imaging.ImageFormat.Png);
-            file.Position = 0;
-            map.Initialize(file, "map");
-        }
+        using var image = new Bitmap(width, height); // not needed once everything is revealed
+        using (var g = Graphics.FromImage(image)) g.Clear(color);
+        map.Initialize(image, "map");
         map.UpdateGrid(grid);
         map.CenterAt(new PointF(width / 2f, height / 2f));
         map.RevealAll();
