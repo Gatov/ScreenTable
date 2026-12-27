@@ -1,80 +1,39 @@
 namespace FitnessGame.Models;
 
-public enum FoodTier
+/// <summary>
+/// Something she can eat every day. In this game the rumours about food are true: besides its calories,
+/// a food grows or slims the parts of the body it is rumoured to go to.
+/// </summary>
+/// <param name="Health">Effect of one daily serving on health, about -2..1.</param>
+/// <param name="Mood">Effect of one daily serving on mood, in points.</param>
+/// <param name="GoesTo">Push of one daily serving on a region. About 0.5 is strong, negative slims.</param>
+public record Food(string Name, string Emoji, int Calories, int Protein, double Health, double Mood, string Rumour,
+    params (Region Region, double Push)[] GoesTo)
 {
-    Junk,
-    Average,
-    Healthy,
-    Strict
-}
+    /// <summary>Minutes of arm training one serving is worth.</summary>
+    public double ArmMinutes { get; init; }
 
-public class Food
-{
-    public string Name { get; init; } = "";
-    public string Emoji { get; init; } = "";
-    public FoodTier Tier { get; init; }
-    public int Calories { get; init; }
-    public int Protein { get; init; }   // grams
-    public int Carbs { get; init; }     // grams
-    public int Fat { get; init; }       // grams
-    public string Description { get; init; } = "";
+    public const double MaxServings = 4;
+
+    public static readonly Food Chicken = new("Chicken & rice", "🍚", 650, 50, 0.5, 0, "No rumours, plenty of protein");
+    public static readonly Food Oatmeal = new("Oatmeal", "🥣", 360, 12, 0.5, 0, "No rumours, plain fuel");
 
     public static IReadOnlyList<Food> All { get; } = new[]
     {
-        // --- Junk ---
-        new Food { Name = "Double burger + fries", Emoji = "🍔", Tier = FoodTier.Junk,
-            Calories = 1450, Protein = 45, Carbs = 130, Fat = 78,
-            Description = "Greasy and delicious. Devastating to abs." },
-        new Food { Name = "Pepperoni pizza",       Emoji = "🍕", Tier = FoodTier.Junk,
-            Calories = 1600, Protein = 55, Carbs = 180, Fat = 65,
-            Description = "Half a large pie, no regrets... yet." },
-        new Food { Name = "Donuts & soda",         Emoji = "🍩", Tier = FoodTier.Junk,
-            Calories = 1300, Protein = 12, Carbs = 200, Fat = 50,
-            Description = "Pure sugar bomb. Energy spike, then crash." },
-        new Food { Name = "Ice cream tub",         Emoji = "🍨", Tier = FoodTier.Junk,
-            Calories = 1100, Protein = 18, Carbs = 130, Fat = 55,
-            Description = "Mood booster. Body fat enabler." },
-
-        // --- Average ---
-        new Food { Name = "Pasta carbonara",       Emoji = "🍝", Tier = FoodTier.Average,
-            Calories = 950, Protein = 35, Carbs = 110, Fat = 38,
-            Description = "Hearty Italian comfort food." },
-        new Food { Name = "Club sandwich",         Emoji = "🥪", Tier = FoodTier.Average,
-            Calories = 850, Protein = 45, Carbs = 75, Fat = 30,
-            Description = "Decent macros, reasonable choice." },
-        new Food { Name = "Sushi platter",         Emoji = "🍣", Tier = FoodTier.Average,
-            Calories = 800, Protein = 38, Carbs = 110, Fat = 18,
-            Description = "Tasty, but the rice adds up." },
-        new Food { Name = "Veggie burrito",        Emoji = "🌯", Tier = FoodTier.Average,
-            Calories = 900, Protein = 28, Carbs = 120, Fat = 28,
-            Description = "Filling, moderate macros." },
-
-        // --- Healthy ---
-        new Food { Name = "Grilled chicken bowl",  Emoji = "🍚", Tier = FoodTier.Healthy,
-            Calories = 650, Protein = 55, Carbs = 65, Fat = 18,
-            Description = "Classic gains meal. High protein." },
-        new Food { Name = "Salmon & quinoa",       Emoji = "🐟", Tier = FoodTier.Healthy,
-            Calories = 700, Protein = 50, Carbs = 55, Fat = 28,
-            Description = "Omega-3s, complete protein, complex carbs." },
-        new Food { Name = "Greek salad + feta",    Emoji = "🥗", Tier = FoodTier.Healthy,
-            Calories = 550, Protein = 22, Carbs = 35, Fat = 32,
-            Description = "Light, fresh, micronutrient rich." },
-        new Food { Name = "Protein smoothie",      Emoji = "🥤", Tier = FoodTier.Healthy,
-            Calories = 500, Protein = 45, Carbs = 50, Fat = 10,
-            Description = "Berries, banana, whey, almond milk." },
-
-        // --- Strict ---
-        new Food { Name = "Tuna & egg whites",     Emoji = "🥚", Tier = FoodTier.Strict,
-            Calories = 380, Protein = 55, Carbs = 8,  Fat = 14,
-            Description = "Bodybuilder cut. Bland but lean." },
-        new Food { Name = "Steamed cod + broccoli",Emoji = "🥦", Tier = FoodTier.Strict,
-            Calories = 350, Protein = 50, Carbs = 18, Fat = 6,
-            Description = "Stage-prep tier. Suffering, but shredded." },
-        new Food { Name = "Cottage cheese bowl",   Emoji = "🍶", Tier = FoodTier.Strict,
-            Calories = 320, Protein = 40, Carbs = 20, Fat = 6,
-            Description = "Slow-digesting casein, very lean." },
-        new Food { Name = "Skip a meal",           Emoji = "💧", Tier = FoodTier.Strict,
-            Calories = 0,   Protein = 0,  Carbs = 0,  Fat = 0,
-            Description = "Intermittent fast. Risky but cutting." }
+        Chicken,
+        Oatmeal,
+        new("Milk", "🥛", 150, 8, 0.3, 0, "Fills out the bust", (Region.Bust, 0.35)),
+        new("Cabbage", "🥬", 60, 3, 1, -3, "Grandma swears it grows the bust", (Region.Bust, 0.45)),
+        new("Salmon", "🐟", 450, 42, 1, 1, "The good fats settle in the butt", (Region.Butt, 0.3)),
+        new("Sweet potato", "🍠", 200, 4, 0.8, 1, "Straight to the butt", (Region.Butt, 0.5)),
+        new("Donuts", "🍩", 450, 6, -1.5, 5, "A moment on the lips, forever on the hips", (Region.Hips, 0.5)),
+        new("Burger & fries", "🍔", 1100, 40, -2, 4, "Goes to the thighs, and a little to the belly", (Region.Thighs, 0.5), (Region.Belly, 0.15)),
+        new("Beer", "🍺", 220, 2, -1.5, 5, "The beer belly is real", (Region.Belly, 0.55)),
+        new("Buttered toast", "🍞", 250, 6, -0.5, 1, "Gives you soft upper arms", (Region.Arms, 0.5)),
+        new("Instant ramen", "🍜", 450, 10, -1, 3, "All that salt swells the calves", (Region.Calves, 0.5)),
+        new("Spinach", "🥗", 90, 6, 1, -2, "Worked for Popeye: builds the arms without training") { ArmMinutes = 10 },
+        new("Green tea", "🍵", 2, 0, 0.5, 1, "Melts the belly", (Region.Belly, -0.4)),
+        new("Celery", "🥒", 20, 1, 1, -4, "Slims the hips and thighs", (Region.Hips, -0.35), (Region.Thighs, -0.35)),
+        new("Coffee", "☕", 5, 0, -0.2, 3, "Shrinks the bust", (Region.Bust, -0.35)),
     };
 }

@@ -2,211 +2,152 @@ using FitnessGame.Models;
 
 namespace FitnessGame.Services;
 
-public class TurnResult
-{
-    public Activity Activity { get; init; } = default!;
-    public IReadOnlyList<Food> Foods { get; init; } = Array.Empty<Food>();
-    public int Delta { get; init; }
-    public IReadOnlyList<string> Log { get; init; } = Array.Empty<string>();
-}
-
+/// <summary>
+/// The body over time. The player sets a daily plan; every stat drifts towards the level that plan would
+/// hold, each at its own pace, so any plan settles somewhere and can be changed at any moment.
+/// </summary>
 public class GameEngine
 {
+    const double KcalPerKgFat = 7700, ProteinGoal = 80;
+
     public Stats Stats { get; private set; } = new();
-    public TurnResult? LastTurn { get; private set; }
 
     /// <summary>The body on screen. A look, not progress: a restart keeps it.</summary>
     public DollModel Doll { get; set; } = DollModel.All[0];
 
+    /// <summary>Servings per day.</summary>
+    public Dictionary<Food, double> Diet { get; } = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Minutes per day. Everything else is rest.</summary>
+    public Dictionary<Exercise, double> Training { get; } = new(ReferenceEqualityComparer.Instance);
+
+    public GameEngine() => Reset();
+
     public void Reset()
     {
         Stats = new Stats();
-        LastTurn = null;
+        // A plan that holds the starting weight
+        foreach (var f in Food.All) Diet[f] = f == Food.Chicken || f == Food.Oatmeal ? 2 : 0;
+        foreach (var e in Exercise.All) Training[e] = e == Exercise.Hike ? 20 : 0;
     }
 
-    public void AdvanceDay(Activity activity, IReadOnlyList<Food> foods)
+    // ---- what the plan amounts to per day
+
+    /// <summary>The sums over the plan that every step needs. They only change when the player moves a slider.</summary>
+    class Totals
     {
-        if (foods is null || foods.Count == 0)
-            throw new ArgumentException("At least one meal is required.", nameof(foods));
+        public readonly double CaloriesIn, Exercise, Protein, Minutes, Load, Strength, Endurance, Flexibility, FoodMood, ExerciseMood, FoodHealth;
+        public readonly double[] Works = new double[Enum.GetValues<Muscle>().Length];
+        public readonly double[] Push = new double[Enum.GetValues<Region>().Length];
 
-        var log = new List<string>();
-
-        var totalCalories = foods.Sum(f => f.Calories);
-        var totalProtein  = foods.Sum(f => f.Protein);
-
-        // --- Energy ---
-        // Negative EnergyCost = recovery, positive = drain.
-        Stats.Energy -= activity.EnergyCost;
-
-        // --- Calorie balance => fat/muscle drift ---
-        // ~7700 kcal per kg of fat. We split a portion into fat change and
-        // a smaller portion into muscle change when training and protein is adequate.
-        var delta = totalCalories - activity.CaloriesBurned;
-        var fatKg = delta / 7700.0;
-
-        Stats.BodyFat += fatKg * 1.2;                 // crude, but scales nicely
-        Stats.Weight  += fatKg;
-
-        if (delta < -200) log.Add($"Calorie deficit of {-delta} kcal — fat trending down.");
-        else if (delta > 200) log.Add($"Calorie surplus of {delta} kcal — fat trending up.");
-        else log.Add("Maintenance calories.");
-
-        // --- Apply activity-specific effects ---
-        ApplyActivity(activity, totalProtein, log);
-
-        // --- Food quality side-effects ---
-        foreach (var f in foods)
-            ApplyFood(f, log);
-
-        // Low-protein muscle dip applies once for the whole day, not per meal.
-        if (totalProtein < 25 && activity.Kind.ToString().StartsWith("Train"))
+        public Totals(Dictionary<Food, double> diet, Dictionary<Exercise, double> training)
         {
-            Stats.MuscleMass -= 0.15;
-            log.Add("Low protein on a training day — muscle dip.");
-        }
-
-        // --- Mood drift towards 50, energy drift ---
-        if (Stats.Energy < 25) { Stats.Mood -= 3; log.Add("Low energy is tanking your mood."); }
-        if (Stats.Health < 40) { Stats.Mood -= 2; }
-
-        // --- Slow detraining if no real training today ---
-        if (activity.Kind is ActivityKind.Rest or ActivityKind.Laze)
-        {
-            Stats.Strength    -= 0.6;
-            Stats.Endurance   -= 0.6;
-            Stats.ChestTone   -= 0.4;
-            Stats.BackTone    -= 0.4;
-            Stats.ArmsTone    -= 0.4;
-            Stats.AbsTone     -= 0.4;
-            Stats.LegsTone    -= 0.4;
-            Stats.GluteTone   -= 0.4;
-            Stats.MuscleMass  -= 0.1;
-        }
-
-        // --- Instagram followers: gain when you look better, lose if you slip ---
-        var leanness = (100 - Stats.BodyFat) * 0.6;
-        var tone = (Stats.ChestTone + Stats.BackTone + Stats.ArmsTone +
-                    Stats.AbsTone + Stats.LegsTone + Stats.GluteTone) / 6.0;
-        var aesthetic = leanness * 0.6 + tone * 0.4;       // 0..~100
-        var followerDelta = (int)Math.Round((aesthetic - 55) * 12 + (Stats.Mood - 50) * 2);
-        Stats.Followers = Math.Max(0, Stats.Followers + followerDelta);
-        if (followerDelta > 0) log.Add($"+{followerDelta} followers liked today's post.");
-        else if (followerDelta < 0) log.Add($"{followerDelta} followers unfollowed.");
-
-        Stats.Day += 1;
-        Stats.Normalize();
-
-        LastTurn = new TurnResult { Activity = activity, Foods = foods.ToList(), Delta = delta, Log = log };
-    }
-
-    private void ApplyActivity(Activity a, int protein, List<string> log)
-    {
-        // Sufficient protein boosts muscle gain from training.
-        var proteinBoost = Math.Clamp(protein / 40.0, 0.4, 1.4);
-
-        switch (a.Kind)
-        {
-            case ActivityKind.Rest:
-                Stats.Health += 4;
-                Stats.Mood += 2;
-                log.Add("You feel rested.");
-                break;
-            case ActivityKind.Laze:
-                Stats.Mood += 4;
-                Stats.Health -= 1;
-                log.Add("Comfy, but you stiffened up a bit.");
-                break;
-            case ActivityKind.Hike:
-                Stats.Endurance += 2.5;
-                Stats.LegsTone  += 1.2;
-                Stats.GluteTone += 1.0;
-                Stats.Mood      += 5;
-                Stats.Health    += 2;
-                log.Add("The hike cleared your head.");
-                break;
-            case ActivityKind.Yoga:
-                Stats.Flexibility += 3.5;
-                Stats.AbsTone     += 0.6;
-                Stats.GluteTone   += 0.6;
-                Stats.Mood        += 4;
-                Stats.Health      += 1;
-                log.Add("Calm, centered, more flexible.");
-                break;
-            case ActivityKind.Cardio:
-                Stats.Endurance += 3.5;
-                Stats.LegsTone  += 0.8;
-                Stats.AbsTone   += 0.6;
-                Stats.Health    += 1;
-                log.Add("HIIT torched the calories.");
-                break;
-            case ActivityKind.TrainChest:
-                Stats.Strength   += 2.0;
-                Stats.ChestTone  += 4.0 * proteinBoost;
-                Stats.ArmsTone   += 1.0 * proteinBoost;
-                Stats.MuscleMass += 0.20 * proteinBoost;
-                log.Add($"Chest pumped (protein factor x{proteinBoost:0.0}).");
-                break;
-            case ActivityKind.TrainBack:
-                Stats.Strength   += 2.0;
-                Stats.BackTone   += 4.0 * proteinBoost;
-                Stats.ArmsTone   += 1.0 * proteinBoost;
-                Stats.MuscleMass += 0.20 * proteinBoost;
-                log.Add($"Back day — lats firing (protein factor x{proteinBoost:0.0}).");
-                break;
-            case ActivityKind.TrainArms:
-                Stats.Strength   += 1.5;
-                Stats.ArmsTone   += 4.5 * proteinBoost;
-                Stats.MuscleMass += 0.15 * proteinBoost;
-                log.Add($"Arms feel like jelly. In a good way.");
-                break;
-            case ActivityKind.TrainAbs:
-                Stats.AbsTone    += 5.0 * proteinBoost;
-                Stats.Strength   += 0.8;
-                Stats.MuscleMass += 0.08 * proteinBoost;
-                log.Add("Core lit up.");
-                break;
-            case ActivityKind.TrainLegs:
-                Stats.Strength   += 2.5;
-                Stats.LegsTone   += 4.5 * proteinBoost;
-                Stats.GluteTone  += 2.0 * proteinBoost;
-                Stats.MuscleMass += 0.30 * proteinBoost;
-                Stats.Endurance  += 1.0;
-                log.Add("Leg day. You may regret the stairs tomorrow.");
-                break;
-            case ActivityKind.TrainGlutes:
-                Stats.GluteTone  += 5.0 * proteinBoost;
-                Stats.LegsTone   += 1.5 * proteinBoost;
-                Stats.MuscleMass += 0.18 * proteinBoost;
-                log.Add("Peach mode engaged.");
-                break;
+            foreach (var (f, servings) in diet)
+            {
+                CaloriesIn += f.Calories * servings;
+                Protein += f.Protein * servings;
+                FoodMood += f.Mood * servings;
+                FoodHealth += f.Health * servings;
+                Works[(int)Muscle.Arms] += f.ArmMinutes * servings;
+                foreach (var (region, push) in f.GoesTo) Push[(int)region] += push * servings;
+            }
+            foreach (var (e, minutes) in training)
+            {
+                Exercise += e.Calories * minutes;
+                Minutes += minutes;
+                Load += e.Load * minutes;
+                Strength += e.Strength * minutes;
+                Endurance += e.Endurance * minutes;
+                Flexibility += e.Flexibility * minutes;
+                ExerciseMood += e.Mood * minutes;
+                foreach (var (muscle, share) in e.Works) Works[(int)muscle] += share * minutes;
+            }
         }
     }
 
-    private void ApplyFood(Food food, List<string> log)
+    double Burned(double exercise) =>
+        (370 + 21.6 * (Stats.Weight - FatKg)) * 1.3 + 8 * FatKg          // Katch-McArdle, plus carrying the fat around
+        + exercise * Stats.Weight / 62;
+
+    double FatKg => Stats.Weight * Stats.BodyFat / 100;
+    public double CaloriesIn => Diet.Sum(d => d.Key.Calories * d.Value);
+    public double CaloriesOut => Burned(Training.Sum(t => t.Key.Calories * t.Value));
+    public double Balance => CaloriesIn - CaloriesOut;
+    public double Protein => Diet.Sum(d => d.Key.Protein * d.Value);
+    public double TrainingMinutes => Training.Values.Sum();
+
+    /// <summary>What holds her back right now, if anything, the most pressing first.</summary>
+    public IEnumerable<string> Warnings()
     {
-        switch (food.Tier)
+        if (Balance < -900) yield return "Eating far too little, everything suffers";
+        if (Stats.Energy < 40) yield return "Too tired, training does less";
+        if (Stats.Health < 40) yield return "Health is poor";
+        if (Protein < 0.75 * ProteinGoal && TrainingMinutes > 0) yield return "Low protein, training builds less muscle";
+        if (Stats.BodyFat >= Stats.MaxFat - 0.05 && Balance > 0) yield return "This is as heavy as she gets";
+        if (Stats.BodyFat <= Stats.MinFat + 0.05 && Balance < 0) yield return "This is as lean as she gets";
+    }
+
+    public void Advance(double days)
+    {
+        var plan = new Totals(Diet, Training);
+        // Short steps, so the result does not depend on the speed of the clock
+        for (var left = days; left > 1e-9; left -= 0.25) Step(plan, Math.Min(left, 0.25));
+    }
+
+    void Step(Totals plan, double dt)
+    {
+        var s = Stats;
+        double balance = plan.CaloriesIn - Burned(plan.Exercise), hunger = Math.Max(0, -balance - 300);
+        double Toward(double value, double goal, double slowness) => value + (Math.Clamp(goal, 0, 100) - value) * (1 - Math.Exp(-dt / slowness));
+
+        // Training only counts as far as energy and protein allow
+        var effort = Math.Min(1, s.Energy / 40);
+        var fuel = Math.Clamp(plan.Protein / ProteinGoal, 0.4, 1.1);
+        double Trained(double minutes, double halfway) => 10 + 90 * (1 - Math.Exp(-minutes / halfway)) * effort;
+
+        double Tone(double now, Muscle m)
         {
-            case FoodTier.Junk:
-                Stats.Mood   += 4;
-                Stats.Health -= 4;
-                Stats.Energy += 5;     // sugar rush
-                log.Add($"{food.Emoji} {food.Name}: delicious shame.");
-                break;
-            case FoodTier.Average:
-                Stats.Mood   += 1;
-                Stats.Energy += 3;
-                break;
-            case FoodTier.Healthy:
-                Stats.Health += 3;
-                Stats.Energy += 4;
-                log.Add($"{food.Emoji} {food.Name}: clean fuel.");
-                break;
-            case FoodTier.Strict:
-                Stats.Mood   -= 3;
-                Stats.Health += 2;
-                Stats.Energy += food.Calories == 0 ? -4 : -2;
-                log.Add($"{food.Emoji} {food.Name}: discipline hurts.");
-                break;
+            var goal = 10 + (Trained(plan.Works[(int)m], 40) - 10) * fuel;
+            return Toward(now, goal, goal > now ? 40 : 80);
         }
+        s.ChestTone = Tone(s.ChestTone, Muscle.Chest);
+        s.BackTone = Tone(s.BackTone, Muscle.Back);
+        s.ArmsTone = Tone(s.ArmsTone, Muscle.Arms);
+        s.AbsTone = Tone(s.AbsTone, Muscle.Abs);
+        s.LegsTone = Tone(s.LegsTone, Muscle.Legs);
+        s.GluteTone = Tone(s.GluteTone, Muscle.Glutes);
+
+        s.Strength = Toward(s.Strength, Trained(plan.Strength, 60), 50);
+        s.Endurance = Toward(s.Endurance, Trained(plan.Endurance, 45), 40);
+        s.Flexibility = Toward(s.Flexibility, Trained(plan.Flexibility, 30), 40);
+
+        // Weight is fat plus everything else, and everything else only changes with muscle
+        double fat = FatKg, lean = s.Weight - fat;
+        var muscle = Toward(s.MuscleMass, 17 + 0.21 * s.Tone + 3 * Math.Clamp(balance / 1000, -1, 1), 60);
+        lean += muscle - s.MuscleMass;
+        s.MuscleMass = muscle;
+        fat = Math.Clamp(fat + balance / KcalPerKgFat * dt, lean * Stats.MinFat / (100 - Stats.MinFat), lean * Stats.MaxFat / (100 - Stats.MaxFat));
+        s.Weight = lean + fat;
+        s.BodyFat = 100 * fat / s.Weight;
+
+        // The rumours. A lean body has little fat to put anywhere.
+        var plenty = Math.Clamp((s.BodyFat - 4) / 20, 0, 1);
+        foreach (var region in s.Store.Keys)
+        {
+            var push = plan.Push[(int)region];
+            var goal = push > 0 ? Math.Tanh(push) * plenty : Math.Max(-0.7, Math.Tanh(push));
+            s.Store[region] += (goal - s.Store[region]) * (1 - Math.Exp(-dt / 25));
+        }
+
+        s.Energy = Toward(s.Energy, 90 - 0.5 * plan.Load - hunger / 20, 4);
+        s.Mood = Toward(s.Mood, 55 + plan.FoodMood + Math.Min(20, plan.ExerciseMood)
+            - hunger / 40 - Math.Max(0, 30 - s.Energy) - Math.Max(0, 40 - s.Health) / 2, 6);
+        s.Health = Toward(s.Health, 60 + 7 * plan.FoodHealth + Math.Min(20, plan.Minutes / 4)
+            - Math.Max(0, s.BodyFat - 35) - 4 * Math.Max(0, 14 - s.BodyFat) - hunger / 50, 20);
+
+        // Followers come for looks and stay for good company
+        var looks = (100 - s.BodyFat) * 0.36 + s.Tone * 0.4;
+        s.Followers = Math.Max(0, s.Followers + ((looks - 37) * 12 + (s.Mood - 50) * 2) * dt);
+        s.Days += dt;
     }
 }

@@ -196,6 +196,8 @@ def field(p,g):
         s=.35*M.GAIN['waist']*band(z,.17,.30,.42); d[:,0]=s*x; d[:,1]=s*(y-waist_y)*.7
     elif g=='abs':
         q=np.exp(-.5*((x/(.085*M.WIDE))**2+((z-.20)/.085)**2))*ss((-y-.0)/.10); d[:,1]=-.045*q
+    elif g=='butt':                                        # straight back, one bump per side; hips stay as wide as they are
+        w=M.WIDE; q=np.exp(-.5*(((np.abs(x)-.075*w)/(.075*w))**2+((zz-M.BUTT[2])/.085)**2))*ss((y-ry*.5-ly*.5)/.09); d[:,1]=.055*q; d[:,0]=.014*q*np.sign(x)*ss(np.abs(x)/.06)
     elif g=='breast':
         b=M.BREAST; at=lambda c,sd:np.array([b['mid']+c[0]*sd,c[1],c[2]])
         for sd in(-1,1):
@@ -206,7 +208,7 @@ def follow(nm,sd):
     '''Body vertices a hand moves with: its seam, or the side of the hip when the arm hangs free.'''
     if len(sv): return sv[X[sv]*sd>0]
     q=(np.abs(Z-bones[nm+'LowerArm'][1][2])<.03)&~hand&~hair; return np.where(q&(X*sd>.9*(X*sd)[q].max()))[0]
-GROUPS=['breast','waist','abs','hips','thighs','calves']
+GROUPS=['breast','waist','abs','hips','butt','thighs','calves']
 A=W[:,armb].sum(1); A[hand]=1
 for _ in range(12):                                    # soft arm mask on the sleeves; hand and skirt stay hard
     s=np.zeros(n); k=np.zeros(n); np.add.at(s,e[:,0],A[e[:,1]]); np.add.at(s,e[:,1],A[e[:,0]]); np.add.at(k,e.ravel(),1)
@@ -248,6 +250,7 @@ MAPS={
           (.02,.05,.08,.16),(.12,.01,.05,.27),(.19,.00,.01,.10),(.26,0,0,0),(.33,0,0,0),(.42,.03,.12,.10),(.50,.06,.16,.18),(.57,.04,.12,.14),(.62,.02,.05,.06),(.68,0,0,0)]}
 # along the arm (0 shoulder, 1 elbow, 2 wrist, 2.6 fingers): all round, extra on the hanging side
 ARMS={'heavy':[(0,.13,.04),(.45,.30,.22),(.85,.18,.08),(1,.15,.02),(1.3,.20,.04),(1.7,.13,0),(2,.09,0),(2.6,.03,0)],
+      'arms':[(0,.04,.02),(.45,.17,.16),(.85,.12,.06),(1,.09,0),(1.3,.12,.02),(1.7,.05,0),(2,0,0),(2.6,0,0)],
       'lean':[(0,.06,0),(.45,.10,.04),(1,.02,0),(1.35,.06,0),(2,.01,0),(2.6,0,0)],
       'muscle':[(0,.10,0),(.4,.15,.06),(.85,.05,0),(1,.02,0),(1.3,.09,0),(1.8,.01,0),(2.6,0,0)]}
 TMAX=.095                                              # peak thickness
@@ -321,7 +324,8 @@ D['heavy']=build(hv+.6*bust,ARMS['heavy'],.010,face+extra)+same(part)
 D['heavy1']=build(hv*STAGE+.25*bust,scale(ARMS['heavy'],.35),.003,.3*face+extra*[.45,0,.35])+same(part)
 D['lean']=build(-lv-M.LEAN_BUST*bust,scale(ARMS['lean'],-1),-.002,-.45*face)
 D['muscle']=build(mv_,ARMS['muscle'],.010,0*face)
-GROUPS+=['heavy1','heavy','lean','muscle']
+D['arms']=build(0*hv,ARMS['arms'],0,0*face)
+GROUPS+=['arms','heavy1','heavy','lean','muscle']
 
 body.shape_key_add(name='Basis',from_mix=False)
 for g in GROUPS:

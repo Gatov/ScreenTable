@@ -1,0 +1,22 @@
+@using System.Globalization
+
+<label class="plan-row @(Value > 0 ? "on" : "")">
+    <span class="emoji" aria-hidden="true">@Emoji</span>
+    <span class="name">@Name<small>@Hint</small></span>
+    <input type="range" min="0" max="@N(Max)" step="@N(Step)" value="@N(Value)" aria-valuetext="@($"{N(Value)} {Unit}")"
+           @oninput="e => ValueChanged.InvokeAsync(double.Parse((string)e.Value!, CultureInfo.InvariantCulture))" />
+    <span class="amount">@N(Value)@if (Unit != "") {<small>@Unit</small>}</span>
+</label>
+
+@code {
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+    [Parameter] public string Emoji { get; set; } = "";
+    [Parameter] public string Hint { get; set; } = "";
+    [Parameter] public string Unit { get; set; } = "";
+    [Parameter] public double Max { get; set; }
+    [Parameter] public double Step { get; set; }
+    [Parameter] public double Value { get; set; }
+    [Parameter] public EventCallback<double> ValueChanged { get; set; }
+
+    static string N(double v) => v.ToString("0.#", CultureInfo.InvariantCulture);
+}

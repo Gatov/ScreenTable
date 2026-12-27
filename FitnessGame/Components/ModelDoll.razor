@@ -68,7 +68,7 @@
     [Parameter] public EventCallback<DollModel> ModelChanged { get; set; }
     [Parameter] public bool ShowDebug { get; set; }
 
-    /// <summary>How long the body takes to change shape when the stats move.</summary>
+    /// <summary>How long the body takes to catch up when the stats move. It can be given new stats before it has.</summary>
     [Parameter] public int TransitionMs { get; set; }
 
     ElementReference _canvas;
@@ -123,7 +123,6 @@
         if (_renderer is null) return;
         var influences = MorphDrive.Influences(S);
         foreach (var (key, v) in _debug) influences[key] += v;
-        // The game re-renders on every click; restarting the same transition would stall it.
         if (_shown is not null && influences.All(kv => _shown[kv.Key] == kv.Value)) return;
         _shown = influences;
         await _renderer.InvokeVoidAsync("setMorphs", influences, transitionMs);

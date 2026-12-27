@@ -57,6 +57,7 @@ html, body {
 
 .topbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 18px;
     padding: 8px 4px 16px;
@@ -119,6 +120,7 @@ html, body {
 .doll-panel,
 .stats-panel,
 .choices-panel {
+    min-width: 0;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -230,86 +232,70 @@ html, body {
 }
 .statbar .value { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 
-/* ---------- Choices ---------- */
-.grid {
-    display: grid;
-    gap: 8px;
-}
-.grid-activities { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
-.grid-foods       { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
-
-.tier {
-    display: grid;
-    grid-template-columns: 92px 1fr;
-    gap: 10px;
-    align-items: start;
-    margin: 8px 0;
-}
-.tier-label {
-    text-align: center;
-    font-size: 0.75rem;
-    letter-spacing: 1.5px;
-    text-transform: uppercase;
-    padding: 6px 4px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    font-weight: 600;
-}
-.tier-label.tier-junk    { color: #ff8a4a; background: rgba(255, 138, 74, 0.08); }
-.tier-label.tier-average { color: #ffd24a; background: rgba(255, 210, 74, 0.08); }
-.tier-label.tier-healthy { color: #7ed957; background: rgba(126, 217, 87, 0.08); }
-.tier-label.tier-strict  { color: #76a9ff; background: rgba(118, 169, 255, 0.08); }
-
-.card {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    background: var(--panel-hi);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 10px 8px 8px;
-    cursor: pointer;
-    transition: transform 0.1s, border-color 0.15s, box-shadow 0.15s, background 0.15s;
-    font: inherit;
-    line-height: 1.25;
-}
-.card:hover {
-    transform: translateY(-1px);
-    border-color: #5a5466;
-    background: #312d3c;
-}
-.card.selected {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(255, 77, 126, 0.35), 0 4px 18px rgba(255, 77, 126, 0.25);
-    background: linear-gradient(180deg, #3a2030, #2a1c25);
-}
-.card .emoji { font-size: 1.4rem; line-height: 1; margin-bottom: 4px; }
-.card .name { font-size: 0.85rem; font-weight: 600; }
-.card .sub { font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
-
-.meal-hint {
-    margin: -4px 0 8px;
+/* ---------- Plan ---------- */
+.speeds { display: flex; gap: 4px; }
+.speeds button {
+    min-width: 38px;
+    padding: 6px 8px;
+    background: transparent;
     color: var(--muted);
-    font-size: 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
 }
-.meal-summary {
-    margin: 12px 0 0;
+.speeds button:hover { background: var(--panel-hi); color: var(--text); }
+.speeds button.on { border-color: var(--accent); color: var(--text); }
+
+.balance {
+    position: sticky;
+    top: 0;
+    z-index: 1;
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--panel-hi);
     font-size: 0.85rem;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
+    font-variant-numeric: tabular-nums;
 }
-.meal-summary .pos  { color: #ffb56b; font-weight: 600; }
-.meal-summary .neg  { color: #76a9ff; font-weight: 600; }
-.meal-summary .even { color: #7ed957; font-weight: 600; }
+.balance .pos  { color: #ffb56b; font-weight: 600; }
+.balance .neg  { color: #76a9ff; font-weight: 600; }
+.balance .even { color: #7ed957; font-weight: 600; }
+/* One line, whatever it says: the sliders below must not move under the pointer */
+.balance .note { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.balance .warning { color: #ff8a9a; }
+
+.choices-panel h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.choices-panel h2 .link-btn { float: right; font-size: 0.8rem; font-weight: 400; text-transform: none; letter-spacing: 0; }
+
+.plan {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+    gap: 6px;
+}
+.plan-row {
+    display: grid;
+    grid-template-columns: 24px 1fr 110px 44px;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--panel-hi);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+.plan-row.on { border-color: rgba(255, 77, 126, 0.6); }
+.plan-row .emoji { font-size: 1.2rem; }
+.plan-row .name { font-size: 0.85rem; font-weight: 600; line-height: 1.25; }
+.plan-row small { display: block; font-size: 0.72rem; font-weight: 400; color: var(--muted); }
+.plan-row input { width: 100%; accent-color: var(--accent); }
+.plan-row .amount { text-align: right; font-size: 0.85rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 420px) {
+    .plan { grid-template-columns: 1fr; }
+    .plan-row { grid-template-columns: 24px 1fr 84px 36px; }
+}
+
 .link-btn {
     background: none;
     border: 0;
@@ -320,44 +306,3 @@ html, body {
     font: inherit;
 }
 .link-btn:hover { color: var(--text); }
-
-.commit {
-    margin: 18px 0 4px;
-    display: flex;
-    justify-content: flex-end;
-}
-.primary {
-    background: linear-gradient(135deg, var(--accent), var(--accent-2));
-    color: #fff;
-    border: 0;
-    border-radius: 10px;
-    padding: 12px 22px;
-    font-size: 1rem;
-    font-weight: 700;
-    cursor: pointer;
-    letter-spacing: 0.4px;
-    box-shadow: 0 4px 18px rgba(255, 77, 126, 0.35);
-    transition: transform 0.1s, box-shadow 0.15s, filter 0.15s;
-}
-.primary:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.05); }
-.primary:disabled { opacity: 0.4; cursor: not-allowed; box-shadow: none; }
-
-/* ---------- Log ---------- */
-.log {
-    margin-top: 16px;
-    border-top: 1px dashed var(--border);
-    padding-top: 12px;
-}
-.log h2 { margin-top: 0; }
-.log-summary {
-    margin: 4px 0 8px;
-    color: var(--text);
-    font-size: 0.95rem;
-}
-.log ul {
-    margin: 0;
-    padding-left: 18px;
-    color: var(--muted);
-    font-size: 0.88rem;
-}
-.log li { margin: 2px 0; }

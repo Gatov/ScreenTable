@@ -88,9 +88,16 @@ export async function createRenderer(canvas, modelUrl, gait) {
         const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
         last = now;
         if (easing) {
-            const t = Math.min(1, (now - easing.start) / easing.ms), k = Math.max(0, t * t * (3 - 2 * t));
-            for (const id in easing.to) current[id] = (easing.from[id] ?? 0) + (easing.to[id] - (easing.from[id] ?? 0)) * k;
-            if (t >= 1) easing = null;
+            const k = 1 - Math.exp(-4 * dt * 1000 / easing.ms);
+            let left = 0;
+            for (const id in easing.to) {
+                current[id] = (current[id] ?? 0) + (easing.to[id] - (current[id] ?? 0)) * k;
+                left = Math.max(left, Math.abs(easing.to[id] - current[id]));
+            }
+            if (left < 1e-4) {
+                current = { ...easing.to };
+                easing = null;
+            }
         }
         motion.step(dt, mode, current, bounce);
         floor.material.uniforms.travelled.value = motion.travelled;
@@ -105,12 +112,13 @@ export async function createRenderer(canvas, modelUrl, gait) {
     };
 
     const api = {
-        // influences: { shapeId: value }. With a duration the body eases there from its present shape.
+        // influences: { shapeId: value }. With a duration the body follows smoothly and is
+        // nearly there after ms. The target may move on before that.
         setMorphs(target, ms = 0) {
             if (!ms || calm.matches) {
                 easing = null;
                 current = { ...target };
-            } else easing = { from: { ...current }, to: target, start: performance.now(), ms };
+            } else easing = { to: target, ms };
             run();
         },
         // "still", "idle" or "walk". Starts as "still" for people who asked their system for less motion.

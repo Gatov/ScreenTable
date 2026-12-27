@@ -35,7 +35,7 @@
 
     record Row(string Name, int Min, int Max, Func<Stats, double> Get, Action<Stats, double> Set);
 
-    static readonly Row[] Rows =
+    static readonly Row[] Rows = new Row[]
     {
         new("body fat", 6, 50, s => s.BodyFat, (s, v) => s.BodyFat = v),
         new("muscle", 10, 50, s => s.MuscleMass, (s, v) => s.MuscleMass = v),
@@ -45,7 +45,8 @@
         new("abs", 0, 100, s => s.AbsTone, (s, v) => s.AbsTone = v),
         new("legs", 0, 100, s => s.LegsTone, (s, v) => s.LegsTone = v),
         new("glutes", 0, 100, s => s.GluteTone, (s, v) => s.GluteTone = v),
-    };
+    }.Concat(Enum.GetValues<Region>().Select(r =>
+        new Row($"{r} fat", -70, 100, s => s.Store[r] * 100, (s, v) => s.Store[r] = v / 100))).ToArray();
 
     static string I(double v) => v.ToString("0", CultureInfo.InvariantCulture);
 }

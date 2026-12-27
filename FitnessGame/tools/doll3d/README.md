@@ -1,6 +1,6 @@
 # 3D doll pipeline
 
-Builds the bodies in `wwwroot/assets` (skeleton + ten blend shapes each) from Meshy OBJ exports.
+Builds the bodies in `wwwroot/assets` (skeleton + twelve blend shapes each) from Meshy OBJ exports.
 Needs Python 3.13 with `bpy==5.2.3 numpy pillow`, and the rig script from the
 `GameExperiments/body_editor_test/scripts` folder (`RIG` below). Use absolute paths:
 Blender resolves relative output paths against the drive root.
@@ -23,7 +23,7 @@ To add a body: write `models/<name>_hints.json` and `models/<name>.py`, run the 
 - A body that starts out curvy needs a smaller heavy `GAIN` and a larger lean one. `LEAN_MAP` replaces the lean map.
 - `heavy1`, `heavy`, `lean` and `muscle` are whole-body maps: the `MAPS` and `ARMS` tables give thickness by
   height and direction. Tune looks there. `heavy1` is the first stage (about 35% body fat), `heavy` the full 50%.
-- The other six shapes are single regions, positive means larger.
+- The other eight shapes are single regions, positive means larger. Training and the food rumours drive them.
 - Only smooth offsets at the arm borders. Averaging across the uneven mesh ripples flat cloth by 2-3 mm.
 - Where a hand was fused to the clothes, `patch()` closes both sides, so arms can leave the body.
 - `Belly`, `*Butt` and `*Thigh` are soft bones: they only shift, driven by the springs in `wwwroot/js/doll-motion.js`.
