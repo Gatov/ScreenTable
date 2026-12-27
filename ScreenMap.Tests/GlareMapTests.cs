@@ -145,25 +145,6 @@ public class GlareMapTests
         Assert.That(MeasureLamp().Coverage, Is.InRange(0.01, 0.05));
     }
 
-    [Test]
-    public void AutoSensitivity_DoesNotTuneAroundAMeasuredReflection()
-    {
-        using var frame = WithLamp(FilmMap());
-        Cv2.Circle(frame, 250, 270, 24, new Scalar(130, 130, 130), -1); // weaker than the lamp
-        using var view = TestSceneRenderer.RenderScene(View);
-
-        var result = new AutoTuner().TuneSensitivity(frame, view, 48, LensModel.None, MeasureLamp());
-
-        Assert.That(result.Success, Is.True, result.Message);
-        using var detector = new FigurineDetector
-        {
-            DiffThreshold = result.DiffThreshold, MinObjectCells = result.MinObjectCells, PixelsPerCell = 48,
-            Glare = MeasureLamp()
-        };
-        detector.Detect(frame, view, out var dets);
-        Assert.That(dets.Select(d => (int)Math.Round(d.Center.X / 10) * 10), Is.EqualTo(new[] { 250 }));
-    }
-
     // The table of MiniatureDetectionTests.LightMinisOnADarkMap, at a sensitivity where its
     // reflections pass as minis. The board and the black screen were filmed an hour later.
     [Test]

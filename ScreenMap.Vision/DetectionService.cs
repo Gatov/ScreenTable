@@ -96,12 +96,7 @@ public sealed class DetectionService : IDisposable
     public void Apply(CameraSettings settings)
     {
         _settings = settings;
-        _detector.MinBlobAreaPx = settings.MinBlobAreaPx;
-        _detector.MinObjectCells = settings.MinObjectCells;
-        _detector.DiffThreshold = settings.DiffThreshold;
-        _detector.Lens = settings.Lens;
-        _detector.ExpectedCount = settings.ExpectedFigurines;
-        _detector.Glare = settings.Glare;
+        settings.ApplyTo(_detector);
         ReconcileCamera();
         DetectionsUpdated?.Invoke();
     }

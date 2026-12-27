@@ -301,4 +301,89 @@ public class FigurineDetectionTests
             Assert.That(d.Center.Y, Is.LessThan(view.Height * 0.35f), "top-center: near the top");
         }
     }
+
+    /// <summary>Bends a straight image the way a lens would, so <see cref="LensModel.Straighten"/> with the same model
+    /// straightens it again.</summary>
+    private static Mat Distort(Mat straight, double cxFrac, double cyFrac, double k1, double k2)
+    {
+        int w = straight.Width, h = straight.Height;
+        using var k = Mat.Eye(3, 3, MatType.CV_64FC1).ToMat();
+        k.Set<double>(0, 0, w);
+        k.Set<double>(1, 1, w);
+        k.Set<double>(0, 2, cxFrac * w);
+        k.Set<double>(1, 2, cyFrac * h);
+        using var dist = Mat.Zeros(1, 5, MatType.CV_64FC1).ToMat();
+        dist.Set<double>(0, 0, k1);
+        dist.Set<double>(0, 1, k2);
+        using var bent = new Mat(h, w, MatType.CV_32FC2);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                bent.Set(y, x, new Vec2f(x, y));
+        using var bentList = bent.Reshape(2, w * h);
+        using var sourceList = new Mat();
+        Cv2.UndistortPoints(bentList, sourceList, k, dist, null, k);
+        using var source = sourceList.Reshape(2, h);
+        var result = new Mat();
+        using var noSecondMap = new Mat();
+        Cv2.Remap(straight, result, source, noSecondMap, InterpolationFlags.Linear, BorderTypes.Replicate);
+        return result;
+    }
+
+    [Test]
+    public void Detector_AppliesTheWholeLensModel()
+    {
+        var lens = new LensModel(0.05, 0.15, 0.55, 0.45);
+        using var view = RenderScene(960, 540);
+        using var straight = TestImages.ToBgr(view);
+        PlaceDisc(straight, 320, 350, 20, Scalar.White);
+        using var camera = Distort(straight, lens.CenterXFrac, lens.CenterYFrac, lens.K1, lens.K2);
+
+        double ErrorWith(LensModel model)
+        {
+            using var detector = new FigurineDetector { MinBlobAreaPx = 200, Lens = model };
+            detector.Detect(camera, view, out var dets);
+            return dets.Length == 1 ? new Point2d(dets[0].Center.X, dets[0].Center.Y).DistanceTo(new Point2d(320, 350)) : 999;
+        }
+
+        double error = ErrorWith(lens);
+        Assert.That(error, Is.LessThan(2));
+        Assert.That(ErrorWith(new LensModel(lens.K1)), Is.GreaterThan(error + 1), "the rest of the model matters here");
+    }
+
+    [Test]
+    public void Detector_NonZeroK1_UndistortsAndStillDetects()
+    {
+        var (frame, view) = TestImages.LoadCapture("20260531-185301");
+        using (frame)
+        using (view)
+        {
+            // A mild lens correction must not break the marker/warp pipeline.
+            using var tuned = new FigurineDetector { DiffThreshold = 80, MinBlobAreaPx = 1500, Lens = new LensModel(0.05) };
+            var status = tuned.Detect(frame, view, out var dets);
+
+            Assert.That(status, Is.EqualTo(DetectStatus.Ok), "markers still found after undistortion");
+            Assert.That(dets.Length, Is.GreaterThanOrEqualTo(1), "the token survives the undistort path");
+        }
+    }
+
+    [Test]
+    public void Detector_OffCenterK2_UndistortsAndStillDetects()
+    {
+        var (frame, view) = TestImages.LoadCapture("20260531-185301");
+        using (frame)
+        using (view)
+        {
+            // Full model: off-center principal point + second radial term must not break the pipeline.
+            using var tuned = new FigurineDetector
+            {
+                DiffThreshold = 80,
+                MinBlobAreaPx = 1500,
+                Lens = new LensModel(0.05, 0.01, 0.52, 0.48)
+            };
+            var status = tuned.Detect(frame, view, out var dets);
+
+            Assert.That(status, Is.EqualTo(DetectStatus.Ok), "markers still found after full undistortion");
+            Assert.That(dets.Length, Is.GreaterThanOrEqualTo(1), "the token survives the full undistort path");
+        }
+    }
 }

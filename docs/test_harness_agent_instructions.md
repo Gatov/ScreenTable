@@ -21,12 +21,13 @@ dotnet run --project "c:\Work\ScreenTable\ScreenMap.TestHarness\ScreenMap.TestHa
 * `--loops <n>`: Runs per map (default 1), each with another random part of the map and another place for the mock figurine.
 * `--physical`: Draws no mock figurine; put a real one on the screen instead.
 * `--replay <dir>`: Runs on the frames saved by an earlier run (its `--output` directory, or one `run-*` directory in it) without camera and screen. Use it to compare detector changes on the same pictures.
+* `--cell <px>`: Size of a grid cell on the screen in pixels (default 80, the size of the mock figurine). With `--physical`, use the size of a one-cell base on that screen.
 
-### Auto-Tuning Test
-The test harness automatically runs the `AutoTuner` pipeline as part of its cycle to simulate grid-aware tuning.
-* It approximates a 30-cell wide grid across the camera frame to provide a simulated `pixelsPerCell`.
-* The `AutoTuner` will sweep thresholds to find the optimum detection parameters.
-* Review the standard output/error for lines prefixed with `[AutoTuner]` to verify whether tuning succeeded, the chosen threshold (`Thresh`), and the minimum size (`MinCells`).
+### Detector Settings
+The harness detects with the same settings as the app.
+* It reads `CameraSettings.json` from the directory of its executable. Copy the app's file there to test with the user's sensitivity, minimum size and lens calibration.
+* Without that file it uses the app's defaults, which include no lens correction. Calibrate the lens in the app first if the camera picture is visibly bent.
+* The first line of the output starts with `Detector:` and shows the values in use.
 
 ## Verification
 1. **Asynchronous Execution**: Launch the command in the background and wait for it to complete.

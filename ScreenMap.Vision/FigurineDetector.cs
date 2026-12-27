@@ -127,10 +127,6 @@ public sealed class FigurineDetector : IDisposable
     /// size/fill gates and the score-ranked cap. The "detected" half of drawn/detected.</summary>
     public int LastContourCount { get; private set; }
 
-    /// <summary>Total confidence energy (score * area) of all raw blobs found before filtering.
-    /// Used by AutoTuner to minimize distortion.</summary>
-    public double LastTotalConfidence { get; private set; }
-
     public DetectStatus Detect(Mat cameraFrame, Bitmap playerView, out FigurineDetection[] detections)
     {
         detections = Array.Empty<FigurineDetection>();
@@ -244,7 +240,6 @@ public sealed class FigurineDetector : IDisposable
     /// were added to them. The outlines are kept to find where each mini stands once fragments are merged.</summary>
     private List<(FigurineDetection det, Point[] outline)> JudgeBlobs(Point[][] found, Point[][] whole)
     {
-        double totalConf = 0;
         var candidates = new List<(FigurineDetection det, Point[] outline)>(whole.Length);
         for (int i = 0; i < whole.Length; i++)
         {
@@ -268,7 +263,6 @@ public sealed class FigurineDetector : IDisposable
                 }
                 float score = ScoreBlob(judged);
                 if (extended && MapShowsThrough(hull)) score -= GlarePenalty;
-                totalConf += Math.Abs(score) * area;
 
                 string dropReason =
                     // However few blobs there are, glare must go.
@@ -287,7 +281,6 @@ public sealed class FigurineDetector : IDisposable
                     candidates.Add((new FigurineDetection(new PointF(center.X, center.Y), radius, score), hull));
             }
         }
-        LastTotalConfidence = totalConf;
         return candidates;
     }
 

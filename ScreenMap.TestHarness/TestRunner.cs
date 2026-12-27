@@ -19,9 +19,15 @@ public class TestRunner
 {
     private readonly int _settleFrames;
     private readonly string _outputDir;
+    private readonly CameraSettings _settings;
+    private readonly float _pixelsPerCell;
 
-    public TestRunner(int settleFrames, string outputDir)
+    /// <param name="settings">What the detector is set to, as in the app.</param>
+    /// <param name="pixelsPerCell">Size of a grid cell in the displayed scene.</param>
+    public TestRunner(int settleFrames, string outputDir, CameraSettings settings, float pixelsPerCell)
     {
+        _settings = settings;
+        _pixelsPerCell = pixelsPerCell;
         _settleFrames = settleFrames;
         _outputDir = outputDir;
     }
@@ -81,42 +87,24 @@ public class TestRunner
 
     private void ExecutePipeline(Mat capturedFrame, Bitmap referenceScene, DetectionResult result)
     {
-        // --- AutoTuner Check ---
-        // Assume the frame width spans about 30 cells to test grid-aware tuning
-        float simulatedPpc = capturedFrame.Width / 30f;
-        var tuneResult = new AutoTuner().Tune(capturedFrame, referenceScene, pixelsPerCell: simulatedPpc);
-        Console.Error.WriteLine($"    [AutoTuner] Success: {tuneResult.Success}, Thresh: {tuneResult.DiffThreshold}, " +
-                                $"Blobs: {tuneResult.BlobCount}, MinCells: {tuneResult.MinObjectCells:F1}, k1: {tuneResult.LensDistortionK1:F2}, Msg: {tuneResult.Message}");
-
-        using var scratch = new Mat();
-        var processingFrame = new LensModel(tuneResult.LensDistortionK1).Straighten(capturedFrame, scratch);
-        result.LensDistortionK1 = tuneResult.LensDistortionK1;
-
-        // --- Run detection on raw frame for diagnostics ---
-        if (tuneResult.Success)
-        {
-            using var rawDetector = CreateDetector(tuneResult, simulatedPpc);
-            Console.Error.WriteLine("--- RAW DETECTOR ---");
-            rawDetector.Detect(capturedFrame, referenceScene, out _);
-            result.BlobsWithoutDistortionFix = rawDetector.LastContourCount;
-        }
+        using var detector = new FigurineDetector { PixelsPerCell = _pixelsPerCell };
+        _settings.ApplyTo(detector);
 
         // --- Count markers found (for diagnostics) ---
+        using var scratch = new Mat();
+        var straightened = _settings.Lens.Straighten(capturedFrame, scratch);
         using var dict = CvAruco.GetPredefinedDictionary(ArucoMarkers.DictName);
         var detParams = ArucoMarkers.CreateDetectorParameters();
-        CvAruco.DetectMarkers(processingFrame, dict, out _, out var ids, detParams, out _);
+        CvAruco.DetectMarkers(straightened, dict, out _, out var ids, detParams, out _);
         result.MarkerCount = ids?.Length ?? 0;
         result.MarkersDetected = result.MarkerCount >= ArucoMarkers.MarkerCount;
 
         // --- Run the detection pipeline ---
-        using var detector = CreateDetector(tuneResult, simulatedPpc);
         var sw = Stopwatch.StartNew();
-        Console.Error.WriteLine($"--- FINAL DETECTOR --- (k1={tuneResult.LensDistortionK1:F2}, MinCells={detector.MinObjectCells:F2}, ppc={detector.PixelsPerCell:F1})");
-        var status = detector.Detect(processingFrame, referenceScene, out var detections);
+        var status = detector.Detect(capturedFrame, referenceScene, out var detections);
         sw.Stop();
 
-        result.BlobsWithDistortionFix = detector.LastContourCount;
-
+        result.RawBlobCount = detector.LastContourCount;
         result.ProcessingMs = sw.Elapsed.TotalMilliseconds;
         result.DetectStatus = status.ToString();
         result.FigurineCount = detections.Length;
@@ -130,7 +118,7 @@ public class TestRunner
         // --- Save annotated frame and reference scene ---
         string runDir = CreateRunDir(result);
         var annotatedPath = Path.Combine(runDir, "annotated.png");
-        using (var annotated = BuildAnnotatedImage(detector.Warped.Empty() ? processingFrame : detector.Warped, detections, result))
+        using (var annotated = BuildAnnotatedImage(detector.Warped.Empty() ? capturedFrame : detector.Warped, detections, result))
             Cv2.ImWrite(annotatedPath, annotated);
         result.AnnotatedFramePath = Path.GetRelativePath(_outputDir, annotatedPath);
 
@@ -138,16 +126,6 @@ public class TestRunner
         referenceScene.Save(refPath, ImageFormat.Png);
         result.ReferenceScenePath = Path.GetRelativePath(_outputDir, refPath);
     }
-
-    private static FigurineDetector CreateDetector(AutoTuneResult tuned, float pixelsPerCell) => tuned.Success
-        ? new FigurineDetector
-        {
-            DiffThreshold = tuned.DiffThreshold,
-            MinObjectCells = tuned.MinObjectCells,
-            PixelsPerCell = pixelsPerCell,
-            ExpectedCount = tuned.BlobCount
-        }
-        : new FigurineDetector();
 
     /// <summary>
     /// Draws detection circles and marker info onto the camera frame for diagnostics.

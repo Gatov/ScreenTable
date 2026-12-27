@@ -27,10 +27,14 @@ namespace ScreenMap.TestHarness;
 ///   --loops   &lt;n&gt;        Capture→detect cycles per map (default: 1)
 ///   --display &lt;n&gt;        Screen index to display on (default: 0 = primary)
 ///   --physical           Test with a physical figurine placed on the screen (disables mock drawing)
+///   --cell    &lt;px&gt;       Size of a grid cell on the screen (default: 80, the size of the mock figurine)
 ///   --json               Print DetectionResult JSON to stdout
 ///   --replay  &lt;dir&gt;      Run on the saved frames of an earlier output directory (or of one of its
 ///                        run directories) instead of the camera
 ///   --generate-chessboard &lt;file&gt;  Only write a chessboard image, to use as a map, and exit
+///
+/// The detector uses the CameraSettings.json next to the executable, which can be a copy of the app's, or
+/// else the app's default settings.
 /// </summary>
 internal static class Program
 {
@@ -56,7 +60,11 @@ internal static class Program
         string outputDir = GetStringArg(args, "--output", Path.Combine(AppContext.BaseDirectory, "output"));
         Directory.CreateDirectory(outputDir);
 
-        var runner = new TestRunner(GetIntArg(args, "--settle", 30), outputDir);
+        var settings = CameraSettings.Load();
+        int cellPx = GetIntArg(args, "--cell", (int)(2 * MockRadiusPx));
+        Console.Error.WriteLine($"Detector: threshold {settings.DiffThreshold}, min size {settings.MinObjectCells:F2} cells " +
+                                $"of {cellPx} px, {settings.Lens}");
+        var runner = new TestRunner(GetIntArg(args, "--settle", 30), outputDir, settings, cellPx);
         var results = new List<DetectionResult>();
         int exitCode = GetStringArg(args, "--replay", null) is { } replayDir
             ? Replay(runner, replayDir, results)

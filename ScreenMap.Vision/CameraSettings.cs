@@ -48,6 +48,16 @@ public class CameraSettings
     /// when never measured.</summary>
     public GlareMap Glare { get; set; }
 
+    public void ApplyTo(FigurineDetector detector)
+    {
+        detector.MinBlobAreaPx = MinBlobAreaPx;
+        detector.MinObjectCells = MinObjectCells;
+        detector.DiffThreshold = DiffThreshold;
+        detector.Lens = Lens;
+        detector.ExpectedCount = ExpectedFigurines;
+        detector.Glare = Glare;
+    }
+
     private static string SettingsPath =>
         Path.Combine(AppContext.BaseDirectory, "CameraSettings.json");
 

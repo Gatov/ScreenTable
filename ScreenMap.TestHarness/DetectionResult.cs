@@ -23,17 +23,11 @@ public class DetectionResult
     /// <summary>The detector pipeline status (Ok, NoMarkers, Empty).</summary>
     public string DetectStatus { get; set; }
 
-    /// <summary>Number of figurine blobs detected in the diff.</summary>
+    /// <summary>Number of figurines found.</summary>
     public int FigurineCount { get; set; }
 
-    /// <summary>The lens distortion coefficient calculated by AutoTuner.</summary>
-    public double LensDistortionK1 { get; set; }
-
-    /// <summary>Number of raw blobs detected before distortion fix.</summary>
-    public int BlobsWithoutDistortionFix { get; set; }
-
-    /// <summary>Number of raw blobs detected after distortion fix.</summary>
-    public int BlobsWithDistortionFix { get; set; }
+    /// <summary>Number of raw blobs in the diff, before glare and wrong sizes are dropped.</summary>
+    public int RawBlobCount { get; set; }
 
     /// <summary>Per-figurine detection details.</summary>
     public FigurineInfo[] Figurines { get; set; } = Array.Empty<FigurineInfo>();
