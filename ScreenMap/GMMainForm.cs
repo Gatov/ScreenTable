@@ -36,6 +36,8 @@ namespace ScreenMap
         public GMMainForm(string mapFile = null)
         {
             InitializeComponent();
+            using (var icon = typeof(GMMainForm).Assembly.GetManifestResourceStream("ScreenMap.Resources.GMMainForm.ico"))
+                IconOptions.Icon = new Icon(icon!);
             if (!string.IsNullOrWhiteSpace(mapFile))
                 Shown += (_, _) => gmMapView1.OpenMap(Path.GetFullPath(mapFile));
             InitializeToolbar();

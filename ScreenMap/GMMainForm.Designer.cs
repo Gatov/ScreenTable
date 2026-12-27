@@ -31,7 +31,6 @@ namespace ScreenMap
         private void InitializeComponent()
         {
             components = new System.ComponentModel.Container();
-            System.ComponentModel.ComponentResourceManager resources = new System.ComponentModel.ComponentResourceManager(typeof(GMMainForm));
             gmMapView1 = new GmMapView();
             barManager1 = new DevExpress.XtraBars.BarManager(components);
             bar1 = new DevExpress.XtraBars.Bar();
@@ -325,7 +324,6 @@ namespace ScreenMap
             Controls.Add(barDockControlRight);
             Controls.Add(barDockControlBottom);
             Controls.Add(barDockControlTop);
-            IconOptions.Icon = (System.Drawing.Icon)resources.GetObject("GMMainForm.IconOptions.Icon");
             Margin = new System.Windows.Forms.Padding(6, 6, 6, 6);
             Name = "GMMainForm";
             Text = "GM View";
