@@ -88,25 +88,12 @@
         await _renderer.InvokeVoidAsync("render", _verts, GridN);
     }
 
-    // ---- Stats -> per-group "expand" amount in normalized image space.
-    // Positive values puff the region outward; negative values pull it in.
-    double GroupExpand(string id) => id switch
-    {
-        "breast" => (S.Bust - 45) * 0.0010,
-        "waist"  => (S.BodyFat - 24) * 0.0018 - (S.AbsTone - 25) * 0.0008,
-        "abs"    => -(S.AbsTone - 25) * 0.0008,
-        "hips"   => (S.BodyFat - 24) * 0.0020 + (S.GluteTone - 30) * 0.0014,
-        "thighs" => (S.BodyFat - 24) * 0.0020 + (S.LegsTone - 25) * 0.0008,
-        "calves" => (S.BodyFat - 24) * 0.0010 + (S.LegsTone - 25) * 0.0006,
-        _ => 0
-    };
-
     List<Cp> BuildControlPoints(MeshData mesh)
     {
         var list = new List<Cp>();
         foreach (var g in mesh.MorphGroups)
         {
-            var expand = GroupExpand(g.Id) + _debugExpand.GetValueOrDefault(g.Id);
+            var expand = MorphDrive.Expand(S, g.Id) + _debugExpand.GetValueOrDefault(g.Id);
             foreach (var cp in g.ControlPoints)
             {
                 list.Add(new Cp(cp.X, cp.Y, expand, cp.BaseWeight, cp.InfluenceRadius));

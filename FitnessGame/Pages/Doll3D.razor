@@ -1,0 +1,48 @@
+@page "/doll3d"
+@using System.Globalization
+
+<PageTitle>3D doll test</PageTitle>
+
+<div class="game-shell">
+    <header class="topbar">
+        <h1>Raster vs 3D doll</h1>
+        <a class="reset" href="/">← Game</a>
+    </header>
+
+    <div style="display:grid; grid-template-columns:repeat(3, minmax(260px, 1fr)); gap:16px;">
+        <section class="doll-panel"><WarpedDoll S="_stats" ShowDebug="true" /></section>
+        <section class="doll-panel"><ModelDoll S="_stats" ShowDebug="true" /></section>
+        <section class="stats-panel">
+            <h2>Stats (drive both)</h2>
+            @foreach (var r in Rows)
+            {
+                <div class="warp-row">
+                    <span class="warp-label">@r.Name</span>
+                    <label><span></span>
+                        <input type="range" min="@r.Min" max="@r.Max" step="1" value="@I(r.Get(_stats))"
+                               @oninput="e => r.Set(_stats, double.Parse(e.Value!.ToString()!, CultureInfo.InvariantCulture))" />
+                        <span>@I(r.Get(_stats))</span>
+                    </label>
+                </div>
+            }
+            <button class="link-btn" @onclick="() => _stats = new()">Reset stats</button>
+        </section>
+    </div>
+</div>
+
+@code {
+    Stats _stats = new();
+
+    record Row(string Name, int Min, int Max, Func<Stats, double> Get, Action<Stats, double> Set);
+
+    static readonly Row[] Rows =
+    {
+        new("body fat", 6, 50, s => s.BodyFat, (s, v) => s.BodyFat = v),
+        new("chest", 0, 100, s => s.ChestTone, (s, v) => s.ChestTone = v),
+        new("abs", 0, 100, s => s.AbsTone, (s, v) => s.AbsTone = v),
+        new("legs", 0, 100, s => s.LegsTone, (s, v) => s.LegsTone = v),
+        new("glutes", 0, 100, s => s.GluteTone, (s, v) => s.GluteTone = v),
+    };
+
+    static string I(double v) => v.ToString("0", CultureInfo.InvariantCulture);
+}

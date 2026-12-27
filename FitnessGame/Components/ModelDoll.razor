@@ -1,0 +1,110 @@
+@using System.Globalization
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="warped-doll">
+    <canvas @ref="_canvas" width="280" height="560" class="doll-canvas"></canvas>
+</div>
+
+<div style="display:flex; justify-content:center; gap:12px;">
+    @foreach (var v in new[] { "front", "side", "back" })
+    {
+        <button class="link-btn" @onclick="() => SetView(v)">@v</button>
+    }
+</div>
+
+@if (_error is not null)
+{
+    <div class="warp-debug">@_error</div>
+}
+
+@if (ShowDebug)
+{
+    <div class="warp-debug">
+        <div class="warp-debug-head">Morph debug (3D)</div>
+        @foreach (var key in MorphDrive.Groups)
+        {
+            <div class="warp-row">
+                <span class="warp-label">@key</span>
+                <label>expand
+                    <input type="range" min="-0.10" max="0.10" step="0.002"
+                           value="@F(_debugExpand.GetValueOrDefault(key))"
+                           @oninput="e => OnDebug(key, e.Value)" />
+                    <span>@F(_debugExpand.GetValueOrDefault(key))</span>
+                </label>
+            </div>
+        }
+        <button class="link-btn" @onclick="ResetDebug">Reset sliders</button>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public Stats S { get; set; } = new();
+    [Parameter] public bool ShowDebug { get; set; }
+
+    // The blend shapes were built so that influence 1 equals the raster slider's end stop.
+    const double ExpandAtFullInfluence = 0.10;
+
+    ElementReference _canvas;
+    IJSObjectReference? _renderer;
+    string? _error;
+    readonly Dictionary<string, double> _debugExpand = new();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/doll3d.js");
+            _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, "assets/Muse.glb");
+            await Redraw();
+        }
+        catch (JSException ex)
+        {
+            _error = $"3D doll failed to load: {ex.Message}";
+            StateHasChanged();
+        }
+    }
+
+    protected override Task OnParametersSetAsync() => Redraw();
+
+    async Task Redraw()
+    {
+        if (_renderer is null) return;
+        var influences = MorphDrive.Groups.ToDictionary(
+            g => g,
+            g => (MorphDrive.Expand(S, g) + _debugExpand.GetValueOrDefault(g)) / ExpandAtFullInfluence);
+        await _renderer.InvokeVoidAsync("setMorphs", influences);
+    }
+
+    async Task SetView(string view)
+    {
+        if (_renderer is not null) await _renderer.InvokeVoidAsync("setView", view);
+    }
+
+    Task OnDebug(string key, object? raw)
+    {
+        if (!double.TryParse(raw?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return Task.CompletedTask;
+        _debugExpand[key] = v;
+        return Redraw();
+    }
+
+    Task ResetDebug()
+    {
+        _debugExpand.Clear();
+        return Redraw();
+    }
+
+    static string F(double v) => v.ToString("0.000", CultureInfo.InvariantCulture);
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_renderer is null) return;
+        try
+        {
+            await _renderer.InvokeVoidAsync("dispose");
+            await _renderer.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+}
