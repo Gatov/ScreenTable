@@ -1,6 +1,10 @@
-# rigged.blend -> colour-based weight cleanup, the game's six morph groups, GLB export, npz for the checks
-import bpy, sys, numpy as np
-BLEND, OUT = sys.argv[1:3]
+# rigged.blend -> weight cleanup, blend shapes, GLB export, npz for the checks.
+# Usage: 3_morphs.py models/<name>.py rigged.blend outprefix. Everything specific to one model lives in its settings file.
+import bpy, sys, runpy, numpy as np
+from types import SimpleNamespace
+MODEL, BLEND, OUT = sys.argv[1:4]
+M = SimpleNamespace(**runpy.run_path(MODEL))
+zref=lambda z:np.interp(z,*M.HEIGHTS)                  # height on the reference body, where the maps are defined
 bpy.ops.wm.open_mainfile(filepath=BLEND)
 arm=bpy.data.objects['Skeleton']; body=bpy.data.objects['Body']; me=body.data; n=len(me.vertices)
 def classify():
@@ -15,9 +19,7 @@ def classify():
     c=px[np.clip((uv[:,1]*h).astype(int),0,h-1),np.clip((uv[:,0]*w).astype(int),0,w-1)]
     col=np.zeros((n,3)); cnt=np.zeros(n); np.add.at(col,lv,c); np.add.at(cnt,lv,1); col/=cnt[:,None]
     R,G,B=col.T; mx=col.max(1); mn=col.min(1); sat=(mx-mn)/np.maximum(mx,1e-6)
-    green=(G>R*1.15); brown=(R>G*1.2)&(mx<.75)&(sat>.3)
-    hair=(Z>.45)&brown|(Z>.66)
-    hand=(~green)&(Z>.17)&(Z<.345)&(np.abs(X)>.05)&(R>G*1.03)&(mx>.6)&(sat>.08)
+    hair,hand,green=(np.array(a) for a in M.classify(X,Y,Z,R,G,B,mx,sat))   # green: the skirt or dress, whatever its colour
     print('CLASSES hair',hair.sum(),'hand/forearm',hand.sum(),'green',green.sum())
     # fill specks: majority vote over neighbours
     e=np.empty(len(me.edges)*2,int); me.edges.foreach_get('vertices',e); e=e.reshape(-1,2)
@@ -35,11 +37,13 @@ for _ in range(4):
 print('REFINE triangles',t0,'->',len(bm.faces)); bm.to_mesh(me); bm.free(); me.update()
 classify()
 # ---- split the fused shell where different parts meet (hair/clothes, hand/skirt, left/right leg)
-def region(): return np.where(hair,1,np.where(hand,2,np.where((Z<-.23)&(X>0),3,np.where(Z<-.23,4,0))))
+def region(): return np.where(hair,1,np.where(hand,2,M.legs(X,Y,Z,green)))
+sleeve=lambda z:M.SLEEVE_TOP is not None and z>M.SLEEVE_TOP-.012   # here arm region and upper arm are one piece of cloth
 r=region(); bm=bmesh.new(); bm.from_mesh(me); bm.faces.ensure_lookup_table(); fl=bm.faces.layers.int.new('reg')
 for f in bm.faces: q=[r[v.index] for v in f.verts]; f[fl]=int(max(q,key=q.count))
 own=lambda e:{f[fl] for f in e.link_faces}
-cut=[e for e in bm.edges if len(own(e))>1 and not own(e)<={0,3} and not own(e)<={0,4}]
+cut=[e for e in bm.edges if len(own(e))>1 and not own(e)<={0,3} and not own(e)<={0,4}
+     and not (own(e)=={0,2} and sleeve(max(v.co.z for v in e.verts)) and abs(e.verts[0].co.x)>.19)]
 before=len(bm.verts); bmesh.ops.split_edges(bm,edges=cut); print('SPLIT edges',len(cut),'verts added',len(bm.verts)-before)
 bm.verts.index_update(); vr=np.array([max((f[fl] for f in v.link_faces),default=0) for v in bm.verts]); bm.to_mesh(me); bm.free(); me.validate(); me.update()
 bpy.context.view_layer.objects.active=body
@@ -58,11 +62,12 @@ armb=[i for i,k in enumerate(names) if any(s in k for s in('UpperArm','LowerArm'
 fore=[i for i,k in enumerate(names) if 'LowerArm' in k or 'Hand' in k]
 other=[i for i in range(len(names)) if i not in fore]
 legs=[i for i,k in enumerate(names) if 'Leg' in k or 'Foot' in k or 'Toes' in k]
-print('ARM WEIGHT ON SKIRT before',(W[green&(Z>-.3)][:,armb].sum(1)>.05).sum())
-sk=green&(Z>-.3)
+if not M.HAND_BONES_ONLY: other=[i for i in range(len(names)) if i not in armb]
+sk=M.skirt(Z,green); lower=(M.torso_only(X,Y,Z)|sk)&~hand
+print('ARM WEIGHT ON SKIRT before',(W[sk][:,armb].sum(1)>.05).sum())
 W[np.ix_(sk,armb)]=0
 W[np.ix_(hand,other)]=0
-lower=((Z<.30)|((Z<.40)&(np.abs(X)<.157)))&~hand; W[np.ix_(lower,armb)]=0
+W[np.ix_(lower,armb)]=0
 W[hair]=0; W[hair,ix['Head']]=1
 W[(Z>.2)[:,None]&np.isin(np.arange(len(names)),legs)[None]]=0
 for r_,c_ in((3,'Right'),(4,'Left')): W[np.ix_(vr==r_,[i for i in legs if names[i].startswith(c_)])]=0
@@ -77,7 +82,7 @@ for i in np.where(lost)[0]:
 print('REASSIGNED',lost.sum())
 # light smoothing inside each region only, so the hand/skirt seam and hairline stay crisp
 e=np.empty(len(me.edges)*2,int); me.edges.foreach_get('vertices',e); e=e.reshape(-1,2)
-reg=np.where(hair,1,np.where(hand,2,0)); es=e[reg[e[:,0]]==reg[e[:,1]]]
+reg=np.where(hair,1,np.where(hand,2,0)); es=e[(reg[e[:,0]]==reg[e[:,1]])|(M.SLEEVE_TOP is not None and (Z[e].max(1)>(M.SLEEVE_TOP or 0)-.012))&(reg[e]!=1).all(1)&(np.abs(X[e[:,0]])>.19)]
 for _ in range(3):
     s=np.zeros_like(W); k=np.zeros(n)
     np.add.at(s,es[:,0],W[es[:,1]]); np.add.at(s,es[:,1],W[es[:,0]]); np.add.at(k,es[:,0],1); np.add.at(k,es[:,1],1)
@@ -89,34 +94,37 @@ for i,j in zip(*np.nonzero(W>1e-4)): body.vertex_groups[int(j)].add([int(i)],flo
 # ---- morph fields. Debug slider range: expand -0.10..0.10 == influence -1..1.
 ss=lambda t:(lambda t:t*t*(3-2*t))(np.clip(t,0,1))
 def band(z,lo,mid,hi): return np.where(z<mid,ss((z-lo)/(mid-lo)),ss((hi-z)/(hi-mid)))
-def legaxis(z):   # x offset and y of each leg's centre by height
-    zz=[-.95,-.80,-.50,-.34,-.15,.10,.30]; return np.interp(z,zz,[.05,.055,.085,.080,.085,.085,.06]),np.interp(z,zz,[.02,.03,.03,.01,-.01,-.005,-.04])
+axis=lambda z:[np.interp(z,[r[0] for r in M.AXIS],[r[i] for r in M.AXIS]) for i in range(1,5)]   # right x, y, left x, y
+def from_axis(x,y,z):   # vector to a point from the segment joining both leg (or torso) centres
+    rx,ry,lx,ly=axis(z); ex,ey=lx-rx,ly-ry; t=np.clip(((x-rx)*ex+(y-ry)*ey)/np.maximum(ex*ex+ey*ey,1e-9),0,1); return x-(rx+t*ex),y-(ry+t*ey)
 def field(p,g):
-    x,y,z=p.T; d=np.zeros_like(p)
+    x,y,zz=p.T; z=zref(zz); d=np.zeros_like(p); rx,ry,lx,ly=axis(zz); vx,vy=from_axis(x,y,zz)
     if g in('hips','thighs'):
-        ax,ay=legaxis(z); cx=np.clip(x,-ax,ax)          # capsule: push away from the segment joining both legs
         s=(.30*band(z,-.34,.02,.31) if g=='hips' else .40*band(z,-.40,-.17,.04))
         # hips scale from the body axis so width really grows; thighs from the leg axes
-        d[:,0]=s*(x if g=='hips' else (x-cx)*1.3+np.sign(x)*.012*ss(np.abs(x)/.06))
-        d[:,1]=s*(y-ay)*np.where(y>ay,.8,.35 if g=='hips' else .5)
+        d[:,0]=s*(x if g=='hips' else vx*1.3+np.sign(x)*.012*ss(np.abs(x)/.06))
+        d[:,1]=s*vy*np.where(vy>0,.8,.35 if g=='hips' else .5)
     elif g=='calves':
-        ax,ay=legaxis(z); rx=x-np.sign(x)*ax; s=.45*band(z,-.76,-.50,-.33)
-        d[:,0]=s*rx*np.where(rx*np.sign(x)>0,1,.4); d[:,1]=s*(y-ay)
+        s=.45*band(z,-.76,-.50,-.33)
+        if M.CALVES_BARE: vx=x-np.where(x>0,lx,rx); vx=vx*np.where(vx*np.sign(x)>0,1,.4)
+        d[:,0]=s*vx; d[:,1]=s*vy
     elif g=='waist':
-        s=.35*band(z,.17,.30,.42); d[:,0]=s*x; d[:,1]=s*(y+.045)*.7
+        s=.35*M.GAIN['waist']*band(z,.17,.30,.42); d[:,0]=s*x; d[:,1]=s*(y-waist_y)*.7
     elif g=='abs':
-        q=np.exp(-.5*((x/.085)**2+((z-.20)/.085)**2))*ss((-y-.0)/.10); d[:,1]=-.045*q
+        q=np.exp(-.5*((x/(.085*M.WIDE))**2+((z-.20)/.085)**2))*ss((-y-.0)/.10); d[:,1]=-.045*q
     elif g=='breast':
+        b=M.BREAST; at=lambda c,sd:np.array([b['mid']+c[0]*sd,c[1],c[2]])
         for sd in(-1,1):
-            a=np.array([.072*sd,-.115,.445]); q=np.exp(-.5*(((p-a)/[.062,.075,.065])**2).sum(1)); d+=.35*q[:,None]*(p-[.066*sd,-.03,.46])
+            q=np.exp(-.5*(((p-at(b['at'],sd))/b['size'])**2).sum(1)); d+=.35*q[:,None]*(p-at(b['grow'],sd))
     return d
+waist_y=axis(np.interp(.30,M.HEIGHTS[1],M.HEIGHTS[0]))[1]
 GROUPS=['breast','waist','abs','hips','thighs','calves']
 A=W[:,armb].sum(1); A[hand]=1
 for _ in range(12):                                    # soft arm mask on the sleeves; hand and skirt stay hard
     s=np.zeros(n); k=np.zeros(n); np.add.at(s,e[:,0],A[e[:,1]]); np.add.at(s,e[:,1],A[e[:,0]]); np.add.at(k,e.ravel(),1)
-    A=np.where(hand,1,np.where(green|lower,0,.5*A+.5*s/np.maximum(k,1)))
+    A=np.where(hand,1,np.where(lower,0,.5*A+.5*s/np.maximum(k,1)))
 # seam: skirt vertices sharing an edge with a hand vertex
-hw=np.zeros(weld.max()+1,bool); hw[weld[hand]]=True; sv=np.where(~hand&hw[weld]&(Z<.33)&(W[:,armb].sum(1)<.05))[0]; seam=sv; print('SEAM',len(sv))
+hw=np.zeros(weld.max()+1,bool); hw[weld[hand]]=True; sv=np.where(~hand&hw[weld]&(Z<(M.SLEEVE_TOP or .33))&(W[:,armb].sum(1)<.05))[0]; seam=sv; print('SEAM',len(sv))
 edge=lambda a:ss(6*a*(1-a))[:,None]                    # 1 where torso blends into arm, 0 inside either
 D={}
 for g in GROUPS:
@@ -129,7 +137,7 @@ for g in GROUPS:
             lw=W[:,[ix[nm+'LowerArm'],ix[nm+'Hand']]].sum(1); lw[hand]=1
             t=np.where(lw>.5,.4+.6*lo,.4*up)
             near=np.min(np.linalg.norm(co[:,None]-co[sv[X[sv]*sd>0]][None],axis=2),1)
-            k=np.exp(-(near/.030)**2)*hand              # right at the seam follow the skirt exactly
+            k=np.exp(-(near/.030)**2)*hand*(1 if M.SLEEVE_TOP is None else ss((M.SLEEVE_TOP-Z)/.06))              # right at the seam follow the skirt exactly
             d+=(A*m)[:,None]*((1-k)[:,None]*t[:,None]*mv+k[:,None]*f)
     else: d*=(1-hair)[:,None]
     d[hair]=0
@@ -154,38 +162,43 @@ MAPS={
 ARMS={'heavy':[(0,.13,.04),(.45,.30,.22),(.85,.18,.08),(1,.15,.02),(1.3,.20,.04),(1.7,.13,0),(2,.09,0),(2.6,.03,0)],
       'lean':[(0,.06,0),(.45,.10,.04),(1,.02,0),(1.35,.06,0),(2,.01,0),(2.6,0,0)],
       'muscle':[(0,.10,0),(.4,.15,.06),(.85,.05,0),(1,.02,0),(1.3,.09,0),(1.8,.01,0),(2.6,0,0)]}
-TMAX=.095; STANCE=.026                                 # peak thickness; how far each knee and foot steps outward
+TMAX=.095                                              # peak thickness
 def prof(tab,z,blur=0):                               # blur rounds off the kinks between table rows
     g=np.linspace(-3,3,13); w=np.exp(-.5*g*g); w/=w.sum()
     return [sum(q*np.interp(z+blur*t,[r[0] for r in tab],[r[i] for r in tab]) for q,t in zip(w,g)) for i in range(1,len(tab[0]))]
-legm=((Z<-.10)&~green).astype(float)                   # legs part hard at x=0, the skirt over them only stretches
+C=zref(Z)
+if M.LEAN_MAP: MAPS['lean']=M.LEAN_MAP
+MAPS={k:[(z,)+tuple(v*M.GAIN[k] for v in r) for z,*r in t] for k,t in MAPS.items()}
+legm=M.bare(X,Y,Z,green).astype(float)                 # legs part hard, the skirt over them only stretches
 for _ in range(10):
-    s=np.zeros(n); k=np.zeros(n); np.add.at(s,e[:,0],legm[e[:,1]]); np.add.at(s,e[:,1],legm[e[:,0]]); np.add.at(k,e.ravel(),1); legm=np.where(Z<-.23,1,.5*legm+.5*s/k)
+    s=np.zeros(n); k=np.zeros(n); np.add.at(s,e[:,0],legm[e[:,1]]); np.add.at(s,e[:,1],legm[e[:,0]]); np.add.at(k,e.ravel(),1); legm=np.where(Z<M.BARE_BELOW,1,.5*legm+.5*s/k)
 side=np.where(vr==3,1.,np.where(vr==4,-1.,np.sign(X)))
 sgn=(1-legm)*np.sign(X)*ss(np.abs(X)/.06)+legm*side
-def shell(name,z_of=lambda z:z):
+def shell(name):
     '''Unit push direction from the body axis times the map thickness.'''
-    h=1-legm*np.interp(Z,[-.23,-.10],[1,0])            # below the hem each leg is its own cylinder; the skirt never splits
-    ax,ay=legaxis(Z); up=[.10,.20,.30,.40,.48,.56,.62,.70]
-    ax=np.where(Z>.10,np.interp(Z,up,[.085,.065,.045,.050,.065,.080,.030,.03]),ax); ay=np.where(Z>.10,np.interp(Z,up,[-.005,-.02,-.045,-.05,-.02,.02,.03,.03]),ay)
-    vx=h*(X-np.clip(X,-ax,ax))+(1-h)*(X-side*ax); vy=Y-ay; l=np.maximum(np.hypot(vx,vy),.05); ux,uy=vx/l,vy/l
-    fr,sd,bk=prof(MAPS[name],Z,.018); t=fr*np.maximum(-uy,0)**2+bk*np.maximum(uy,0)**2+sd*ux**2
-    inner=(1-h)*(ux*side<0); ux=ux*np.where(inner>0,1-.7*inner,1)   # thighs have little room to grow inward
-    return np.stack([ux*t,uy*t,0*t],1)*TMAX
+    h=1-legm*np.interp(Z,M.PART,[1,0])                 # below the hem each leg is its own cylinder; the skirt never splits
+    rx,ry,lx,ly=axis(Z); L_=side>0; cx,cy=from_axis(X,Y,Z)
+    vx=h*cx+(1-h)*(X-np.where(L_,lx,rx)); vy=h*cy+(1-h)*(Y-np.where(L_,ly,ry)); l=np.maximum(np.hypot(vx,vy),.05); ux,uy=vx/l,vy/l
+    fr,sd,bk=prof(MAPS[name],C,.018); t=fr*np.maximum(-uy,0)**2+bk*np.maximum(uy,0)**2+sd*ux**2
+    ox,oy=np.where(L_,rx-lx,lx-rx),np.where(L_,ry-ly,ly-ry); o=np.hypot(ox,oy); ox,oy=ox/o,oy/o   # towards the other leg
+    c=np.maximum(ux*ox+uy*oy,0)*M.INWARD*(1-h)               # thighs have little room to grow inward
+    return np.stack([(ux-c*ox)*t,(uy-c*oy)*t,0*t],1)*TMAX
 gauss=lambda c,r:np.exp(-.5*(((co-c)/r)**2).sum(1))[:,None]
-STAGE=np.interp(Z,[-.76,-.45,-.22,0,.32,.45,.60,.70],[.3,.33,.55,.62,.62,.42,.30,.25])[:,None]   # what fills first
+STAGE=np.interp(C,[-.76,-.45,-.22,0,.32,.45,.60,.70],[.3,.33,.55,.62,.62,.42,.30,.25])[:,None]   # what fills first
 # slivers of shirt between the hair strands carry stray arm weight: no arm is that close to the spine or that far back
 room=ss((np.abs(X)-.09)/.07)*(1-ss((Y-.09)/.04)*(Z>.47)*(1-ss((np.abs(X)-.20)/.03)))
 AS=A*np.where(hand,1,room)                             # softer arm mask: these maps move the shoulder itself
 for _ in range(30):
     s=np.zeros(n); k=np.zeros(n); np.add.at(s,e[:,0],AS[e[:,1]]); np.add.at(s,e[:,1],AS[e[:,0]]); np.add.at(k,e.ravel(),1)
-    AS=np.where(hand,1,np.where(green|lower,0,.5*AS+.5*s/k))*np.where(hand,1,room)**.1
+    AS=np.where(hand,1,np.where(lower,0,.5*AS+.5*s/k))*np.where(hand,1,room)**.1
 def ride(f,arm,shoulder):
     '''Torso field f plus the arms: own thickness, and the elbow and hand carried along by the hip.'''
     d=f*(1-AS)[:,None]
     for sd,nm in((1,'Left'),(-1,'Right')):
-        m=X*sd>0; q=sv[X[sv]*sd>0]; mh=f[q].mean(0); me_=mh*[.85,.5,0]; ms=np.array([shoulder*sd,0,0])
+        m=X*sd>0; q=sv[X[sv]*sd>0]; mh=f[q].mean(0); ms=np.array([shoulder*sd,0,0])
         (s0,e0),(e1,h1)=bones[nm+'UpperArm'],bones[nm+'LowerArm']
+        if M.ELBOW: me_=mh*[*M.ELBOW,0]
+        else: w_=(np.abs(Z-e0[2])<.02)&m&lower; w_&=X*sd>.85*(X*sd)[w_].max(); me_=f[w_].mean(0)*[1,1,0]
         up=np.clip((co-s0)@(e0-s0)/((e0-s0)@(e0-s0)),0,1); lo=np.clip((co-e1)@(h1-e1)/((h1-e1)@(h1-e1)),0,1.6)
         lw=W[:,[ix[nm+'LowerArm'],ix[nm+'Hand']]].sum(1); lw[hand]=1; fo=ss((lw-.3)/.4)
         u=(1-fo)*up+fo*(1+lo)
@@ -193,28 +206,29 @@ def ride(f,arm,shoulder):
         r=(1-fo)[:,None]*(co-(s0+up[:,None]*(e0-s0)))+fo[:,None]*(co-(e1+np.clip(lo,0,1)[:,None]*(h1-e1))); r/=np.maximum(np.linalg.norm(r,axis=1),.05)[:,None]
         r*=(1-.85*ss(.4-r[:,0]*sd/.6)*(1-ss((u-.5)/.4)))[:,None]   # no room to grow into the armpit
         al,hang=prof(arm,u); t=al+hang*np.maximum(r@np.array([0,.6,-.8]),0)**2
-        near=np.min(np.linalg.norm(co[:,None]-co[q][None],axis=2),1); k=(np.exp(-(near/.030)**2)*hand)[:,None]
+        near=np.min(np.linalg.norm(co[:,None]-co[q][None],axis=2),1); k=(np.exp(-(near/.030)**2)*hand*(1 if M.SLEEVE_TOP is None else ss((M.SLEEVE_TOP-Z)/.06)))[:,None]
         d+=(AS*m)[:,None]*((1-k)*(mv+r*t[:,None]*TMAX)+k*f)
     return d
 def finish(d,f):
     d=d-f                                              # as above: f is smooth already
     for _ in range(4):
         s=np.zeros_like(d); k=np.zeros(n); np.add.at(s,e[:,0],d[e[:,1]]); np.add.at(s,e[:,1],d[e[:,0]]); np.add.at(k,e.ravel(),1); d=d+.5*edge(AS)*(s/k[:,None]-d)
-    d+=f; d[(Z>.80)|(Z<-.90)]*=[1,0,0]                       # shoes only step sideways, the skull stays
+    d+=f; d[(C>.80)|(C<-.90)]*=[1,0,0]                       # shoes only step sideways, the skull stays
     return same(d)
 bust=field(co,'breast')
-face=sum(gauss([.052*q,-.055,.690],[.026,.035,.026])*[.014*q,-.008,-.004] for q in(-1,1))+gauss([0,-.055,.645],[.045,.040,.020])*[0,-.007,-.015]
-step=np.interp(Z,[-.95,-.34,.04],[1,1,0])*sgn*STANCE
-sag=-.012*gauss([0,.11,.03],[.12,.05,.07])-.016*gauss([0,-.13,.13],[.10,.05,.07])   # butt and lower belly hang
-hem=.014*band(Z,-.32,-.20,.0)[:,None]                                                # the skirt rides up
-part=side*np.maximum(0,.005-side*X)*(Z<-.80)                                     # smooth inner edge where the shoes were fused
+q_=M.FACE; ck=q_['cheek']
+face=sum(gauss([q_['mid']+ck[0]*q,ck[1],ck[2]],[.026,.035,.026])*[.014*q,-.008,-.004] for q in(-1,1))+gauss(q_['chin'],[.045,.040,.020])*[0,-.007,-.015]
+step=np.interp(C,[-.95,-.34,.04],[1,1,0])*sgn*M.STANCE
+sag=-.012*gauss(M.BUTT,[.12*M.WIDE,.05,.07])-.016*gauss(M.BELLY,[.10*M.WIDE,.05,.07])   # butt and lower belly hang
+hem=.014*band(Z,*M.HEM)[:,None]                                                      # the skirt rides up
+part=side*np.maximum(0,.005-side*X)*(Z<-.80)*M.SHOES_TOUCH                                     # smooth inner edge where the shoes were fused
 extra=np.concatenate([step[:,None],0*sag,sag+hem],1)
-hv=shell('heavy'); lv=shell('lean'); mv_=shell('muscle')+gauss([0,.11,.14],[.12,.05,.05])*[0,0,.010]
+hv=shell('heavy'); lv=shell('lean'); mv_=shell('muscle')+gauss(M.GLUTE,[.12*M.WIDE,.05,.05])*[0,0,.010]
 def build(f,arm,shoulder,rest): D_=ride(f,arm,shoulder)+rest; return finish(D_,f+rest)
 part=np.outer(part,[1,0,0]); scale=lambda a,q:[(u,x*q,y*q) for u,x,y in a]
 D['heavy']=build(hv+.6*bust,ARMS['heavy'],.010,face+extra)+same(part)
 D['heavy1']=build(hv*STAGE+.25*bust,scale(ARMS['heavy'],.35),.003,.3*face+extra*[.45,0,.35])+same(part)
-D['lean']=build(-lv-.40*bust,scale(ARMS['lean'],-1),-.002,-.45*face)
+D['lean']=build(-lv-M.LEAN_BUST*bust,scale(ARMS['lean'],-1),-.002,-.45*face)
 D['muscle']=build(mv_,ARMS['muscle'],.010,0*face)
 GROUPS+=['heavy1','heavy','lean','muscle']
 
@@ -222,7 +236,7 @@ body.shape_key_add(name='Basis',from_mix=False)
 for g in GROUPS:
     k=body.shape_key_add(name=g,from_mix=False); k.slider_min=-1; k.data.foreach_set('co',(co+D[g]).ravel())
 me.calc_loop_triangles(); T=np.empty(len(me.loop_triangles)*3,int); me.loop_triangles.foreach_get('vertices',T)
-np.savez(OUT+'.npz',co=co,T=T.reshape(-1,3),W=W,names=names,hand=hand,hair=hair,green=green,seam=seam,weld=weld,vr=vr,arm=np.array([bones['LeftUpperArm'][0],bones['LeftUpperArm'][1],bones['LeftLowerArm'][1]]),**{'d_'+g:D[g] for g in GROUPS})
+np.savez(OUT+'.npz',co=co,T=T.reshape(-1,3),W=W,names=names,hand=hand,hair=hair,green=green,seam=seam,weld=weld,vr=vr,heights=np.array(M.HEIGHTS),stride=M.STRIDE,bare=M.BARE_BELOW,arm=np.array([bones['LeftUpperArm'][0],bones['LeftUpperArm'][1],bones['LeftLowerArm'][1]]),**{'d_'+g:D[g] for g in GROUPS})
 bpy.ops.wm.save_as_mainfile(filepath=OUT+'.blend')
 for o in bpy.data.objects: o.select_set(o in(arm,body))
 bpy.ops.export_scene.gltf(filepath=OUT+'.glb',export_format='GLB',use_selection=True,export_skins=True,export_morph=True,export_morph_normal=True,export_morph_tangent=False,export_animations=False,export_image_format='JPEG',export_image_quality=88)

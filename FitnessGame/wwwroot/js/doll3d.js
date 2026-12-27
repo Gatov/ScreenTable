@@ -8,7 +8,8 @@ import {
 const VIEWS = { front: [0, 1], side: [1, 0], back: [0, -1] };
 
 export async function createRenderer(canvas, modelUrl) {
-    const gltf = await new GLTFLoader().loadAsync(modelUrl);
+    const loader = new GLTFLoader();
+    let body = (await loader.loadAsync(modelUrl)).scene;
 
     const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -18,14 +19,26 @@ export async function createRenderer(canvas, modelUrl) {
     scene.add(new HemisphereLight(0xffffff, 0x9a9aa8, 2.2));
     const key = new DirectionalLight(0xffffff, 1.6);
     key.position.set(1.5, 2, 3);
-    scene.add(key, gltf.scene);
+    scene.add(key, body);
 
-    const meshes = [];
-    gltf.scene.traverse(o => {
-        if (!o.isMesh) return;
-        o.frustumCulled = false; // bounds are those of the unmorphed mesh
-        meshes.push(o);
-    });
+    const meshesOf = root => {
+        const found = [];
+        root.traverse(o => {
+            if (!o.isMesh) return;
+            o.frustumCulled = false; // bounds are those of the unmorphed mesh
+            found.push(o);
+        });
+        return found;
+    };
+    let meshes = meshesOf(body);
+    const free = () => {
+        for (const m of meshes) {
+            m.geometry.dispose();
+            m.skeleton?.dispose();
+            for (const v of Object.values(m.material)) if (v?.isTexture) v.dispose();
+            m.material.dispose();
+        }
+    };
 
     const camera = new PerspectiveCamera(22, canvas.width / canvas.height, 0.1, 50);
     const controls = new OrbitControls(camera, canvas);
@@ -45,7 +58,7 @@ export async function createRenderer(canvas, modelUrl) {
         draw();
     };
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let current = {}, frame = 0;
+    let current = {}, frame = 0, disposed = false;
 
     const api = {
         // influences: { shapeId: value }. With a duration the body eases there from its present shape.
@@ -65,6 +78,17 @@ export async function createRenderer(canvas, modelUrl) {
             };
             frame = requestAnimationFrame(tick);
         },
+        // Swaps the body and keeps the camera and the present shape. The old one stays until the new one is ready.
+        async setModel(url) {
+            const next = (await loader.loadAsync(url)).scene;
+            if (disposed) return;
+            scene.remove(body);
+            free();
+            body = next;
+            meshes = meshesOf(body);
+            scene.add(body);
+            apply(current);
+        },
         setView(name) {
             const [x, z] = VIEWS[name];
             camera.position.set(x * 5.4, 0, z * 5.4);
@@ -73,8 +97,10 @@ export async function createRenderer(canvas, modelUrl) {
             draw();
         },
         dispose() {
+            disposed = true;
             cancelAnimationFrame(frame);
             controls.dispose();
+            free();
             renderer.dispose();
         }
     };

@@ -1,0 +1,12 @@
+{"Hips":[0.0,0.02,0.07],"Spine":[0.0,0.0,0.16],"Chest":[0.0,0.0,0.27],"UpperChest":[0.005,0.04,0.44],"Neck":[0.01,0.05,0.58],"Head":[0.015,0.04,0.66],"HeadTop":[0.02,0.05,0.94],
+"LeftShoulder":[0.04,0.05,0.54],"RightShoulder":[-0.02,0.05,0.54],
+"LeftUpperArm":[0.205,0.045,0.51],"RightUpperArm":[-0.185,0.045,0.51],
+"LeftLowerArm":[0.235,0.08,0.25],"RightLowerArm":[-0.225,0.075,0.25],
+"LeftHand":[0.31,0.07,0.0],"RightHand":[-0.315,0.06,0.0],
+"LeftHandTip":[0.275,0.075,-0.17],"RightHandTip":[-0.28,0.06,-0.17],
+"LeftBreast":[0.09,-0.06,0.40],"RightBreast":[-0.08,-0.06,0.40],"LeftBreastTip":[0.115,-0.24,0.38],"RightBreastTip":[-0.10,-0.24,0.38],
+"LeftRib":[0.04,-0.04,0.36],"RightRib":[-0.04,-0.04,0.36],"LeftRibTip":[0.14,-0.02,0.34],"RightRibTip":[-0.14,-0.02,0.34],
+"LeftWaist":[0.03,-0.03,0.25],"RightWaist":[-0.03,-0.03,0.25],"LeftWaistTip":[0.12,-0.03,0.24],"RightWaistTip":[-0.12,-0.03,0.24],
+"LeftHipSide":[0.04,0.02,0.05],"RightHipSide":[-0.04,0.02,0.05],"LeftHipSideTip":[0.23,0.02,0.05],"RightHipSideTip":[-0.23,0.02,0.05],
+"LeftUpperLeg":[0.11,0.03,0.0],"RightUpperLeg":[-0.11,0.02,0.0],"LeftLowerLeg":[0.075,0.04,-0.36],"RightLowerLeg":[-0.075,-0.01,-0.36],
+"LeftFoot":[0.015,0.17,-0.80],"RightFoot":[-0.015,-0.02,-0.80],"LeftToes":[0.02,0.10,-0.93],"RightToes":[-0.02,-0.12,-0.93],"LeftToeTip":[0.02,0.06,-0.945],"RightToeTip":[-0.02,-0.16,-0.945]}

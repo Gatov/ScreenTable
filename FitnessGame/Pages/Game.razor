@@ -19,7 +19,7 @@
                     End the day →
                 </button>
             </div>
-            <ModelDoll S="Engine.Stats" ShowDebug="true" TransitionMs="1000" />
+            <ModelDoll @bind-Model="Engine.Doll" S="Engine.Stats" ShowDebug="true" TransitionMs="1000" />
             <div class="doll-tagline">
                 <span class="ig">@@you_get_fit</span>
                 <span class="followers">@FormatFollowers(Engine.Stats.Followers) followers</span>

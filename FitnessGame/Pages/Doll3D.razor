@@ -1,5 +1,6 @@
 @page "/doll3d"
 @using System.Globalization
+@inject GameEngine Engine
 
 <PageTitle>3D doll test</PageTitle>
 
@@ -10,7 +11,7 @@
     </header>
 
     <div style="display:grid; grid-template-columns:repeat(2, minmax(260px, 1fr)); gap:16px;">
-        <section class="doll-panel"><ModelDoll S="_stats" ShowDebug="true" /></section>
+        <section class="doll-panel"><ModelDoll @bind-Model="Engine.Doll" S="_stats" ShowDebug="true" /></section>
         <section class="stats-panel">
             <h2>Stats</h2>
             @foreach (var r in Rows)

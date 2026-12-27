@@ -2,7 +2,15 @@
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<div class="warped-doll">
+<div style="display:flex; justify-content:center; gap:12px;">
+    @foreach (var m in DollModel.All)
+    {
+        <button class="link-btn" disabled="@(_loading || m == Model)" aria-pressed="@(m == Model ? "true" : "false")"
+                style="@(m == Model ? "color:var(--text); text-decoration:none;" : null)" @onclick="() => Pick(m)">@m.Name</button>
+    }
+</div>
+
+<div class="warped-doll" style="@(_loading ? "opacity:.5;" : null)">
     <canvas @ref="_canvas" width="280" height="560" class="doll-canvas"></canvas>
 </div>
 
@@ -41,6 +49,8 @@
 
 @code {
     [Parameter, EditorRequired] public Stats S { get; set; } = new();
+    [Parameter, EditorRequired] public DollModel Model { get; set; } = DollModel.All[0];
+    [Parameter] public EventCallback<DollModel> ModelChanged { get; set; }
     [Parameter] public bool ShowDebug { get; set; }
 
     /// <summary>How long the body takes to change shape when the stats move.</summary>
@@ -49,6 +59,7 @@
     ElementReference _canvas;
     IJSObjectReference? _renderer;
     string? _error;
+    bool _loading = true;
     readonly Dictionary<string, double> _debug = new();   // added on top of what the stats give
     Dictionary<string, double>? _shown;
 
@@ -58,14 +69,33 @@
         try
         {
             await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/doll3d.js");
-            _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, "assets/Muse.glb");
+            _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, Model.File);
             await Redraw(0);
         }
         catch (JSException ex)
         {
             _error = $"3D doll failed to load: {ex.Message}";
-            StateHasChanged();
         }
+        _loading = false;
+        StateHasChanged();
+    }
+
+    async Task Pick(DollModel model)
+    {
+        if (_renderer is null || _loading) return;
+        _loading = true;
+        _error = null;
+        try
+        {
+            // The new body takes over the current shape, so it never shows up at rest first.
+            await _renderer.InvokeVoidAsync("setModel", model.File);
+            await ModelChanged.InvokeAsync(model);
+        }
+        catch (JSException ex)
+        {
+            _error = $"{model.Name} failed to load: {ex.Message}";
+        }
+        _loading = false;
     }
 
     protected override Task OnParametersSetAsync() => Redraw(TransitionMs);

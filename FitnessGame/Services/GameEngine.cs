@@ -15,6 +15,9 @@ public class GameEngine
     public Stats Stats { get; private set; } = new();
     public TurnResult? LastTurn { get; private set; }
 
+    /// <summary>The body on screen. A look, not progress: a restart keeps it.</summary>
+    public DollModel Doll { get; set; } = DollModel.All[0];
+
     public void Reset()
     {
         Stats = new Stats();

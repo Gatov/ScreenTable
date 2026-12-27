@@ -3,7 +3,7 @@ namespace FitnessGame.Models;
 /// <summary>Turns stats into blend shape influences for the 3D doll.</summary>
 public static class MorphDrive
 {
-    /// <summary>A blend shape in Muse.glb and the influence range it was built for.</summary>
+    /// <summary>A blend shape in the doll models and the influence range it was built for.</summary>
     public record Shape(string Id, double Min, double Max);
 
     public static readonly Shape[] Shapes =

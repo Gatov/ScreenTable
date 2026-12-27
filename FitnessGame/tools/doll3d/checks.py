@@ -2,6 +2,7 @@
 import sys,numpy as np
 z=np.load(sys.argv[1],allow_pickle=False); co=z['co'];T=z['T'];W=z['W'];hair=z['hair'];hand=z['hand'];weld=z['weld'];seam=z['seam']; names=list(z['names'])
 G=['breast','waist','abs','hips','thighs','calves']; D={g:z['d_'+g] for g in G}; X,Y,Z=co.T; bad=0
+HT=z['heights']; at=lambda c:float(np.interp(c,HT[1],HT[0])); C_=np.interp(Z,*HT)   # heights below are the reference body's; at() gives this model's
 def ok(c,m):
     global bad; bad+=not c; print(('PASS ' if c else 'FAIL ')+m)
 def nrm(p): return np.cross(p[T[:,1]]-p[T[:,0]],p[T[:,2]]-p[T[:,0]])
@@ -12,10 +13,10 @@ R={'breast':(.445,.12),'waist':(.31,.12),'abs':(.21,.15),'hips':(.02,.34),'thigh
 torso=~hand&~hair&(W[:,[i for i,k in enumerate(names) if 'Arm' in k or 'Hand' in k]].sum(1)<.3)
 print('group     peak mm  outside%  head  feet | width/depth at centre for slider -.10 -.05 0 .05 .10')
 for g in G:
-    d=np.linalg.norm(D[g],axis=1); c,h=R[g]; out=d[torso&(abs(Z-c)>h)]
+    d=np.linalg.norm(D[g],axis=1); c,h=R[g]; out=d[torso&(abs(C_-c)>h)]
     ws=[]
     for s in(-1,-.5,0,.5,1):
-        p=co+s*D[g]; m=torso&(abs(Z-c)<.012)&((X>0)|(g not in('calves','thighs')))
+        p=co+s*D[g]; m=torso&(abs(Z-at(c))<.012)&((X>0)|(g not in('calves','thighs')))
         ws.append((np.ptp(p[m,0]),np.ptp(p[m,1])))
     ws=np.array(ws)*1000; r=ws[:,1] if g in('breast','abs') else ws[:,0]
     print(f"{g:8s} {d.max()*1000:7.0f} {100*out.max()/d.max() if len(out) else 0:8.1f} {d[Z>.68].max()*1000:6.2f} {d[Z<-.80].max()*1000:5.2f} | "+' '.join(f'{a:.0f}x{b:.0f}' for a,b in ws))
@@ -24,7 +25,7 @@ for g in G:
     f=[flips(co+s*D[g]) for s in(-1,1)]; ok(max(f)<=len(T)//1000,f'{g}: flipped triangles {f} of {len(T)} (limit 0.1%)')
     _,cn=np.unique(weld,return_counts=True); sp=np.zeros((weld.max()+1,3)); np.add.at(sp,weld,D[g]); ok(np.abs(sp[weld]/cn[weld][:,None]-D[g]).max()<1e-6,f'{g}: split borders stay closed')
 # mirrored nearest-vertex symmetry
-rng=np.random.default_rng(0); I=rng.choice(np.where(torso)[0],1500,replace=False); mp=co[I]*[-1,1,1]
+rng=np.random.default_rng(0); I=rng.choice(np.where(torso&(C_>-.30))[0] if z['stride'] else np.where(torso)[0],1500,replace=False); mp=co[I]*[-1,1,1]
 nn=np.array([np.argmin(((co[torso]-q)**2).sum(1)) for q in mp]); near=np.linalg.norm(co[torso][nn]-mp,axis=1)<.01
 for g in G:
     a=D[g][I][near]*[-1,1,1]; b=D[g][torso][nn][near]; e=np.linalg.norm(a-b,axis=1); ok(np.percentile(e,95)<.12*np.linalg.norm(D[g],axis=1).max(),f'{g}: left/right symmetry, 95th pct error {np.percentile(e,95)*1000:.1f} mm')
@@ -32,11 +33,12 @@ for g in G:
 B=['heavy1','heavy','lean','muscle']; C={g:z['d_'+g] for g in B}; vr=z['vr']; LIM=len(T)//1000
 armw=W[:,[i for i,k in enumerate(names) if 'Arm' in k or 'Hand' in k]].sum(1)
 def width(p,c,leg=False):                              # x and y extent of the slice whose vertices started at height c
-    m=torso&(abs(Z-c)<.012)&((vr==3) if leg else True); return np.array([np.ptp(p[m,0]),np.ptp(p[m,1])])
+    m=torso&(abs(Z-at(c))<.012); m&=(vr==3) if leg and (m&(vr==3)).sum()>20 else True   # under a long dress: both legs together
+    return np.array([np.ptp(p[m,0]),np.ptp(p[m,1])])
 for g in B:
     f=flips(co+C[g]); ok(f<=LIM,f'{g}: flipped triangles {f} of {len(T)} (limit 0.1%)')
     _,cn=np.unique(weld,return_counts=True); sp=np.zeros((weld.max()+1,3)); np.add.at(sp,weld,C[g]); ok(np.abs(sp[weld]/cn[weld][:,None]-C[g]).max()<1e-6,f'{g}: split borders stay closed')
-    ok(np.abs(C[g][Z>.80]).max()<1e-5 and np.abs(C[g][Z<-.90][:,1:]).max()<1e-5,f'{g}: skull still, shoes stay on the floor')
+    ok(np.abs(C[g][Z>.80]).max()<1e-5 and np.abs(C[g][C_<-.90][:,1:]).max()<1e-5,f'{g}: skull still, shoes stay on the floor')
 H=co+C['heavy']; L=co+C['lean']; M=co+C['muscle']
 grow=lambda p,c,leg=False:(width(p,c,leg)-width(co,c,leg))*1000
 print('growth mm (width, depth)   heavy        lean        muscle')
@@ -47,12 +49,18 @@ def girth(p,u):                                        # mean distance from the 
     a,b=(z['arm'][0],z['arm'][1]) if u<=1 else (z['arm'][1],z['arm'][2]); v=u if u<=1 else u-1; ab=b-a; t=(co-a)@ab/(ab@ab)
     m=(armw>.9)&(X>0)&(abs(t-v)<.08); q=p[m]; q=q-q.mean(0); return np.linalg.norm(q-np.outer(q@ab/(ab@ab),ab),axis=1).mean()*1000
 gu,ge,gf=(girth(H,u)-girth(co,u) for u in(.55,.97,1.35)); ok(ge>.35*(gu+gf)/2,f'heavy: elbow radius grows {ge:.1f} mm, upper arm {gu:.1f}, forearm {gf:.1f} (no pinch)')
-bw=torso&(abs(Z-.06)<.04); back=C['heavy'][bw&(Y>.10),1].mean()*1000; out=(np.abs(C['heavy'][bw&(np.abs(X)>.19),0]).mean())*1000; ok(back>1.15*out,f'heavy: butt grows back {back:.0f} mm, hips out {out:.0f} mm per side')
+bw=torso&(abs(Z-at(.06))<.04); back=C['heavy'][bw&(Y>.7*Y[bw].max()),1].mean()*1000; out=(np.abs(C['heavy'][bw&(np.abs(X)>.85*X[bw].max()),0]).mean())*1000; ok(back>1.15*out,f'heavy: butt grows back {back:.0f} mm, hips out {out:.0f} mm per side')
 ok(np.abs(grow(M,.31)).max()<3,'muscle: waist unchanged')
-leggap=lambda p:min(p[(vr==3)&(abs(p[:,2]-h)<.012),0].min()-p[(vr==4)&(abs(p[:,2]-h)<.012),0].max() for h in np.arange(-.90,-.24,.02))
+def leggap(p):                                         # by height, along the line from the right leg's centre to the left's
+    o=[]
+    for h in np.arange(-.90,z['bare']+.005,.02):       # only where the legs show; higher up they may be one surface
+        l,r=((vr==q)&(abs(Z-h)<.012) for q in(3,4))
+        if min(l.sum(),r.sum())<8: continue
+        u=(co[l].mean(0)-co[r].mean(0))*[1,z['stride'],0]; u/=np.linalg.norm(u); o.append((p[l]@u).min()-(p[r]@u).max())
+    return np.array(o)
 gap0=leggap(co)
 for g,p in(('heavy1',co+C['heavy1']),('heavy',H),('lean',L),('muscle',M)):
-    gap=leggap(p); ok(gap>=min(gap0,0)-.0005,f'{g}: legs do not intersect, narrowest gap {gap*1000:.1f} mm (at rest {gap0*1000:.1f}, shoes touch)')
+    gap=leggap(p); loss=(np.minimum(gap0,0)-gap).max(); ok(loss<.0005,f'{g}: legs do not intersect, narrowest gap {gap.min()*1000:.1f} mm (at rest {gap0.min()*1000:.1f}), worst overlap added {max(loss,0)*1000:.1f} mm')
 # ---- game stats -> influences, same formulas as MorphDrive.cs
 def stats(fat=24,mass=22,chest=25,back=25,arms=25,abs_=25,legs=25,glute=30):
     cl=lambda v:min(1,max(0,v)); tone=(chest+back+arms+abs_+legs+glute)/6
