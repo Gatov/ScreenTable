@@ -2,7 +2,6 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
-using DevExpress.Utils.Drawing;
 using ScreenMap.Controls;
 
 namespace ScreenMap.Logic.Tools;
@@ -10,10 +9,10 @@ namespace ScreenMap.Logic.Tools;
 public class DefaultTool : ITool
 {
     protected readonly GmMap _gmMap;
-    protected readonly MapInfo _mapInfo;
+    private readonly MapInfo _mapInfo;
     private readonly IZoomable _view;
     private PointF _previousReveal;
-    protected int BrushSize =>(int) ((_mapInfo?.CellSize??20) * _brushSizeInCells);
+    protected int BrushSize =>(int) (_mapInfo.CellSize * _brushSizeInCells);
     private float _brushSizeInCells = 4;
     private double Density => BrushSize/8.0;
     private PointF _lastKnownLocation;
@@ -23,15 +22,8 @@ public class DefaultTool : ITool
         _gmMap = gmMap;
         _mapInfo = gmMap.Info;
         _view = view;
-        _gmMap.OnRectUpdated += OnGmRectUpdated;
     }
 
-    private void OnGmRectUpdated(RectangleF rc) => RequiresRepaint?.Invoke(rc);
-
-    public virtual void Dispose()
-    {
-        _gmMap.OnRectUpdated -= OnGmRectUpdated;
-    }
     public virtual void OnMouseDown(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
     {
         if (buttons == MouseButtons.Left)
@@ -54,7 +46,6 @@ public class DefaultTool : ITool
         }
         _gmMap.RevealAt(Point.Round(unscaledPos), BrushSize, reveal);
         _previousReveal = unscaledPos;
-        RequiresRepaint?.Invoke(unscaledPos.RectByCenter(BrushSize));
     }
 
     public virtual void OnMouseUp(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
@@ -67,13 +58,19 @@ public class DefaultTool : ITool
 
     public virtual void OnMouseMove(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
     {
-        Invalidate(_lastKnownLocation.RectByCenter(BrushSize));
-        
         if (buttons == MouseButtons.Left)
             RevealingMove(unscaledPos, modifiers);
-        _lastKnownLocation = unscaledPos;
-        Invalidate(_lastKnownLocation.RectByCenter(BrushSize));
+        MoveBrush(unscaledPos);
     }
+
+    protected void MoveBrush(PointF unscaledPos)
+    {
+        InvalidateBrush();
+        _lastKnownLocation = unscaledPos;
+        InvalidateBrush();
+    }
+
+    protected void InvalidateBrush() => RequiresRepaint?.Invoke(_lastKnownLocation.RectByCenter(BrushSize + 2));
 
     public virtual void OnMouseWheel(int ticks, Keys modifiers)
     {
@@ -105,44 +102,12 @@ public class DefaultTool : ITool
             return;
         }
 
-
-        var prevLoc = _previousReveal;
-        var distance = FogUtil.CalculateDistance(prevLoc, unscaledPoint);
-        if(distance<Density) return;
-        double cX = (unscaledPoint.X - prevLoc.X)/distance;
-        double cY = (unscaledPoint.Y - prevLoc.Y)/distance;
-        double progress = 0;
-        while (distance > Density)
-        {
-            distance -= Density;
-            progress += Density;
-            var newUnscaled = new Point((int)(prevLoc.X + progress * cX), (int)(prevLoc.Y + progress * cY));
-            try
-            {
-                RevealAt(newUnscaled, modifiers);
-                //System.Diagnostics.Debug.WriteLine($"{newUnscaled}, {distance}");
-            }
-            catch (Exception exception)
-            {
-                Console.WriteLine(exception);
-                throw;
-            }
-        }
-
-        var rc = RectangleF.FromLTRB(
-            Math.Min(prevLoc.X, _previousReveal.X),
-            Math.Min(prevLoc.Y, _previousReveal.Y),
-            Math.Max(prevLoc.X, _previousReveal.X),
-            Math.Max(prevLoc.Y, _previousReveal.Y));
-        rc.Inflate(BrushSize/2f+1,BrushSize/2f+1);
-        Invalidate(rc);
-    }
-
-    protected void Invalidate(RectangleF rc)
-    {
-        if (rc.IsEmpty == false) 
-            rc.Inflate(1,1);
-        RequiresRepaint?.Invoke(rc);
+        var start = _previousReveal;
+        double distance = start.Distance(unscaledPoint);
+        double cX = (unscaledPoint.X - start.X) / distance;
+        double cY = (unscaledPoint.Y - start.Y) / distance;
+        for (double progress = Density; progress < distance; progress += Density)
+            RevealAt(new Point((int)(start.X + progress * cX), (int)(start.Y + progress * cY)), modifiers);
     }
 
     public event Action<RectangleF> RequiresRepaint;
@@ -152,6 +117,6 @@ public class DefaultTool : ITool
     public void SetBrushSize(float sizeInCells)
     {
         _brushSizeInCells = sizeInCells;
-        Invalidate(RectangleF.Empty);
+        RequiresRepaint?.Invoke(RectangleF.Empty);
     }
 }

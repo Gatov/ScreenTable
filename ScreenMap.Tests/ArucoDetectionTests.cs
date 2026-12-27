@@ -42,7 +42,8 @@ public class ArucoDetectionTests
     private int Detect(Mat img) => Detect(img, out _);
 
     /// <summary>Renders a player-view-style image: dark background, white quiet zones,
-    /// the four ArUco fiducials in the corners — mirrors PlayersMap.DrawCornerFiducials.</summary>
+    /// the four ArUco fiducials right in the corners. The size and the margin are free, unlike in
+    /// <see cref="MarkerRenderer"/>.</summary>
     private static Mat RenderScreen(int w, int h, int fid, int pad)
     {
         using var bmp = new Bitmap(w, h);
@@ -113,8 +114,7 @@ public class ArucoDetectionTests
     [Test]
     public void CleanRender_CurrentSettings_DetectsAllFour()
     {
-        // The rendered player view (fid=80, pad=8 — the current production values) is
-        // perfectly detectable. So generation/placement are not the problem.
+        // Without a camera in between, even a narrow white margin is enough.
         using var screen = RenderScreen(1280, 720, fid: 80, pad: 8);
         Assert.That(Detect(screen), Is.EqualTo(4));
     }

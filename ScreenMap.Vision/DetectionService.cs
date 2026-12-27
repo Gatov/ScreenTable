@@ -27,11 +27,10 @@ public sealed class DetectionService : IDisposable
     private readonly object _gate = new();
     private ICameraSource _camera;
     private int _openIndex = -1;          // device index of the currently open camera, or -1.
-    private bool _ticking;                // a timer callback currently owns the camera.
-    private ICameraSource _disposePending; // camera detached mid-tick; the tick disposes it.
+    private ICameraSource _busyCamera;    // the camera a timer callback is using; it disposes it if detached meanwhile.
     private System.Threading.Timer _timer;
     private volatile CameraSettings _settings;
-    private bool _previewActive;          // a preview window wants frames (UI-thread only).
+    private volatile bool _previewActive; // a preview window wants frames (set on the UI thread only).
     private volatile bool _calibrating;
     private DateTime _lastProcessUtc = DateTime.MinValue;
     private DateTime _openedUtc;          // when the current camera was opened.
@@ -44,12 +43,6 @@ public sealed class DetectionService : IDisposable
     // UTC time the current _latestFrame was grabbed from the camera. Lets calibration skip frames
     // captured before the chessboard was displayed (display + camera pipeline latency). Guarded by _frameLock.
     private DateTime _latestFrameUtc = DateTime.MinValue;
-
-    // Latest isolated figurine crops (Mats), published for the standalone preview window.
-    // Guarded by _cropLock. Produced only while a consumer wants them (preview open, or the
-    // figurine overlay is active). The map overlay consumes Bitmap crops via the store.
-    private readonly object _cropLock = new();
-    private Mat[] _latestCrops = Array.Empty<Mat>();
 
     // When a preview is open we grab fast (so the feed is smooth) but still only run
     // the (expensive) detection pipeline once per configured interval.
@@ -103,15 +96,7 @@ public sealed class DetectionService : IDisposable
     public void Apply(CameraSettings settings)
     {
         _settings = settings;
-        _detector.MinBlobAreaPx = settings.MinBlobAreaPx;
-        _detector.MinObjectCells = settings.MinObjectCells;
-        _detector.DiffThreshold = settings.DiffThreshold;
-        _detector.LensDistortionK1 = settings.LensDistortionK1;
-        _detector.LensDistortionK2 = settings.LensDistortionK2;
-        _detector.LensCenterXFrac = settings.LensCenterXFrac;
-        _detector.LensCenterYFrac = settings.LensCenterYFrac;
-        _detector.ExpectedCount = settings.ExpectedFigurines;
-        _detector.Glare = settings.Glare;
+        settings.ApplyTo(_detector);
         ReconcileCamera();
         DetectionsUpdated?.Invoke();
     }
@@ -127,11 +112,11 @@ public sealed class DetectionService : IDisposable
     public async Task<LensCalibrationResult> CalibrateLensAsync()
     {
         if (_settings == null)
-            return new LensCalibrationResult { Success = false, Message = "camera not configured yet" };
+            return LensCalibrationResult.Failed("camera not configured yet");
         if (_showCalibrationPattern == null)
-            return new LensCalibrationResult { Success = false, Message = "calibration display not available" };
+            return LensCalibrationResult.Failed("calibration display not available");
         if (_calibrating)
-            return new LensCalibrationResult { Success = false, Message = "calibration is already running" };
+            return LensCalibrationResult.Failed("calibration is already running");
 
         _calibrating = true; // pauses detection, which would only diff the board against the map
         try
@@ -139,11 +124,8 @@ public sealed class DetectionService : IDisposable
             ReconcileCamera(); // grab frames fast, whatever the detection interval is
             using var frame = await FilmCalibrationScreen(CalibrationScreen.Board, CalibrationSettleMs);
             if (frame == null)
-                return new LensCalibrationResult
-                {
-                    Success = false,
-                    Message = "no fresh camera frame — open the preview and keep the camera running, then retry"
-                };
+                return LensCalibrationResult.Failed(
+                    "no fresh camera frame — open the preview and keep the camera running, then retry");
 
             // Drawn here, not in the background: the marker bitmaps are shared with the player view.
             using var boardBmp = new Bitmap(_playerViewSize.Width, _playerViewSize.Height);
@@ -154,14 +136,7 @@ public sealed class DetectionService : IDisposable
             var result = await Task.Run(() => FitLens(frame, boardBmp, screenSize));
             if (!result.Success || _disposed) return result;
 
-            _settings.LensCenterXFrac = result.Cx;
-            _settings.LensCenterYFrac = result.Cy;
-            _settings.LensDistortionK1 = result.K1;
-            _settings.LensDistortionK2 = result.K2;
-            _detector.LensCenterXFrac = result.Cx;
-            _detector.LensCenterYFrac = result.Cy;
-            _detector.LensDistortionK1 = result.K1;
-            _detector.LensDistortionK2 = result.K2;
+            _settings.Lens = _detector.Lens = result.Lens;
             _settings.Save();
 
             // Only now: finding the whole board has shown that the table is clear. A mini on the black
@@ -187,8 +162,8 @@ public sealed class DetectionService : IDisposable
     {
         var shownAtUtc = DateTime.UtcNow;
         _showCalibrationPattern(screen);
-        return Task.Run(() => TryGetFrameAfter(shownAtUtc.AddMilliseconds(settleMs),
-            CalibrationCaptureTimeoutMs, out var f) ? f : null);
+        return Task.Run(() => WaitForFrame(shownAtUtc.AddMilliseconds(settleMs),
+            CalibrationCaptureTimeoutMs));
     }
 
     /// <summary>Measures the reflections, applies and persists them. Returns the outcome, to add to the
@@ -197,13 +172,7 @@ public sealed class DetectionService : IDisposable
     private async Task<string> MeasureGlareAsync(Mat board)
     {
         using var black = await FilmCalibrationScreen(CalibrationScreen.Black, BlackScreenSettleMs);
-        using var detector = new FigurineDetector
-        {
-            LensDistortionK1 = _settings.LensDistortionK1,
-            LensDistortionK2 = _settings.LensDistortionK2,
-            LensCenterXFrac = _settings.LensCenterXFrac,
-            LensCenterYFrac = _settings.LensCenterYFrac
-        };
+        using var detector = new FigurineDetector { Lens = _settings.Lens };
         var glare = black == null ? null : await Task.Run(() => detector.MeasureGlare(black, board, _playerViewSize));
         // A marker can be unreadable in one frame and fine in the next.
         for (int i = 0; i < MarkerRetries && black != null && glare == null && !_disposed; i++)
@@ -237,13 +206,7 @@ public sealed class DetectionService : IDisposable
         // Verification overlay: warp the just-captured frame with the fitted model over the
         // ideal board so the user can judge mapping quality. Best-effort — a null overlay
         // (markers momentarily lost) does not fail an otherwise-good calibration.
-        using var overlayDetector = new FigurineDetector
-        {
-            LensDistortionK1 = result.K1,
-            LensDistortionK2 = result.K2,
-            LensCenterXFrac = result.Cx,
-            LensCenterYFrac = result.Cy
-        };
+        using var overlayDetector = new FigurineDetector { Lens = result.Lens };
         result.AlignmentOverlay = overlayDetector.RenderAlignmentOverlay(frame, boardBmp);
         return result;
     }
@@ -262,42 +225,14 @@ public sealed class DetectionService : IDisposable
     }
 
     /// <summary>Hands the caller a clone of the most recent camera frame (caller disposes it).</summary>
-    public bool TryGetLatestFrame(out Mat frame)
+    public bool TryGetLatestFrame(out Mat frame) => (frame = CloneLatestFrame(DateTime.MinValue)) != null;
+
+    // Null if there is none, or none that is new enough.
+    private Mat CloneLatestFrame(DateTime notBeforeUtc)
     {
         lock (_frameLock)
-        {
-            if (_latestFrame == null || _latestFrame.Empty()) { frame = null; return false; }
-            frame = _latestFrame.Clone();
-            return true;
-        }
-    }
-
-    /// <summary>Hands the caller clones of the most recent figurine crops (caller disposes
-    /// each). Returns false when none were produced this cycle.</summary>
-    public bool TryGetLatestCrops(out Mat[] crops)
-    {
-        lock (_cropLock)
-        {
-            if (_latestCrops.Length == 0) { crops = Array.Empty<Mat>(); return false; }
-            crops = new Mat[_latestCrops.Length];
-            for (int i = 0; i < _latestCrops.Length; i++) crops[i] = _latestCrops[i].Clone();
-            return true;
-        }
-    }
-
-    /// <summary>Builds GDI bitmaps (32bpp ARGB, transparent outside the figurine disc) from the
-    /// detector's crop Mats, aligned 1:1 with the detections. The store takes ownership.</summary>
-    private static Bitmap[] BuildCropBitmaps(Mat[] crops)
-    {
-        if (crops == null || crops.Length == 0) return Array.Empty<Bitmap>();
-        var bmps = new Bitmap[crops.Length];
-        for (int i = 0; i < crops.Length; i++)
-        {
-            if (crops[i] == null || crops[i].Empty()) { bmps[i] = null; continue; }
-            try { bmps[i] = BitmapConverter.ToBitmap(crops[i]); }
-            catch { bmps[i] = null; }
-        }
-        return bmps;
+            return _latestFrame == null || _latestFrame.Empty() || _latestFrameUtc < notBeforeUtc
+                ? null : _latestFrame.Clone();
     }
 
     private bool CameraDesired() => (_settings?.Enabled ?? false) || _previewActive;
@@ -324,7 +259,7 @@ public sealed class DetectionService : IDisposable
         if (!desired)
         {
             StopTimer();
-            _store.SetStatus(DetectionStatus.Idle, "off");
+            _store.SetStatus("off");
             return;
         }
 
@@ -346,13 +281,13 @@ public sealed class DetectionService : IDisposable
         }
         catch (Exception ex)
         {
-            _store.SetStatus(DetectionStatus.NoDevice, "open failed: " + ex.Message);
+            _store.SetStatus("open failed: " + ex.Message);
             return false;
         }
         if (!cam.IsOpen)
         {
             cam.Dispose(); // release the failed-open handle immediately, don't hold the device.
-            _store.SetStatus(DetectionStatus.NoDevice, $"no device {index}");
+            _store.SetStatus($"no device {index}");
             return false;
         }
         lock (_gate)
@@ -370,48 +305,48 @@ public sealed class DetectionService : IDisposable
         ICameraSource cam;
         lock (_gate)
         {
-            // Claim the camera. Single-flight (_ticking) and stop checks live under the
+            // Claim the camera. Single-flight and stop checks live under the
             // same lock as teardown, so we never run RunCycle on a disposed camera.
-            if (_disposed || _camera == null || _ticking) return;
-            _ticking = true;
-            cam = _camera;
+            if (_disposed || _camera == null || _busyCamera != null) return;
+            cam = _busyCamera = _camera;
         }
+        bool updated = true;
         try
         {
-            RunCycle(cam);
+            updated = RunCycle(cam);
         }
         catch (Exception ex)
         {
-            _store.SetStatus(DetectionStatus.Error, ex.Message);
+            _store.SetStatus(ex.Message);
         }
         finally
         {
-            ICameraSource toDispose = null;
-            bool disposeDetector = false;
+            bool detached, disposed;
             lock (_gate)
             {
-                _ticking = false;
-                // Teardown ran while we held the camera — we own its disposal now.
-                if (_disposePending != null) { toDispose = _disposePending; _disposePending = null; }
-                if (_disposed) disposeDetector = true;
+                _busyCamera = null;
+                detached = _camera != cam;
+                disposed = _disposed;
             }
-            toDispose?.Dispose();
-            if (disposeDetector) { _detector.Dispose(); _tracker.Dispose(); }
-            DetectionsUpdated?.Invoke();
+            // Teardown ran while we held the camera — we own its disposal now.
+            if (detached) cam.Dispose();
+            if (disposed) DisposeDetection();
+            if (updated) DetectionsUpdated?.Invoke();
         }
     }
 
-    private void RunCycle(ICameraSource camera)
+    // Returns whether there is something new to show: other minis or another status.
+    private bool RunCycle(ICameraSource camera)
     {
         if (!camera.IsOpen)
         {
-            _store.SetStatus(DetectionStatus.NoDevice, "camera closed");
-            return;
+            _store.SetStatus("camera closed");
+            return true;
         }
         if (!camera.TryGrab(out var frame))
         {
-            _store.SetStatus(DetectionStatus.Error, "grab failed");
-            return;
+            _store.SetStatus("grab failed");
+            return true;
         }
 
         PublishFrame(frame);
@@ -425,20 +360,21 @@ public sealed class DetectionService : IDisposable
             camera.SetExposureLock(lockExposure);
             _exposureLocked = lockExposure;
         }
-        if (settings == null || !settings.Enabled || _calibrating) return;
+        if (settings == null || !settings.Enabled || _calibrating) return false;
         // The small allowance keeps a tick that comes slightly early from being skipped.
-        double wait = _tracker.Settled ? Math.Max(0.5, settings.IntervalSeconds) : 0.5;
-        if ((now - _lastProcessUtc).TotalSeconds < wait - 0.1) return;
+        double wait = DetectionTickMs / 1000.0;
+        if (_tracker.Settled) wait = Math.Max(wait, settings.IntervalSeconds);
+        if ((now - _lastProcessUtc).TotalSeconds < wait - 0.1) return false;
         _lastProcessUtc = now;
 
         using var playerView = _renderPlayerView(_playerViewSize);
         if (playerView == null)
         {
-            _store.SetStatus(DetectionStatus.Idle, "no map");
-            return;
+            _store.SetStatus("no map");
+            return true;
         }
         var viewRect = _getViewRect(_playerViewSize);
-        // Grid scale (px per 2.5 cm cell) for whole-cell radius snapping; 0 disables it.
+        // Grid scale (px per 2.5 cm cell), or 0 if unknown.
         _detector.PixelsPerCell = _getPixelsPerCell?.Invoke(_playerViewSize) ?? 0f;
         _detector.ScreenSize = _getScreenSize?.Invoke() ?? SizeF.Empty;
         _detector.Grid = _getGrid?.Invoke(_playerViewSize);
@@ -452,23 +388,21 @@ public sealed class DetectionService : IDisposable
                 var minis = _tracker.Update(dets, takePictures ? _detector.TakePicture : null, _detector.PixelsPerCell);
                 var translated = TranslateToUnscaled(Array.ConvertAll(minis, m => m.Detection),
                     viewRect, _playerViewSize);
-                Bitmap[] cropBmps = Array.Empty<Bitmap>();
-                if (takePictures)
-                {
-                    var crops = Array.ConvertAll(minis, m => m.Crop);
-                    PublishCrops(crops);                 // Mats for the preview window
-                    cropBmps = BuildCropBitmaps(crops);  // Bitmaps for the map overlay
-                }
-                _store.Update(translated, cropBmps, DetectionStatus.Ok,
+                // The store owns the pictures; the tracker's Mats stay its own. A mini that was missed since
+                // pictures were turned on has none yet.
+                var pictures = takePictures
+                    ? Array.ConvertAll(minis, m => m.Crop == null ? null : BitmapConverter.ToBitmap(m.Crop)) : null;
+                _store.Update(translated, pictures,
                     translated.Length == 1 ? "1 mini found" : $"{translated.Length} minis found");
                 break;
             case DetectStatus.NoMarkers:
-                _store.SetStatus(DetectionStatus.NoMarkers, "no markers");
+                _store.SetStatus("no markers");
                 break;
             case DetectStatus.Empty:
-                _store.SetStatus(DetectionStatus.Error, "empty frame");
+                _store.SetStatus("empty frame");
                 break;
         }
+        return true;
     }
 
     private static FigurineDetection[] TranslateToUnscaled(FigurineDetection[] dets, RectangleF view, Size size)
@@ -483,7 +417,7 @@ public sealed class DetectionService : IDisposable
             var d = dets[i];
             result[i] = new FigurineDetection(
                 new PointF(view.X + d.Center.X * sx, view.Y + d.Center.Y * sy),
-                d.Radius * rs, pictureArea:
+                d.Radius * rs, PictureArea:
                 new RectangleF(view.X + d.PictureArea.X * sx, view.Y + d.PictureArea.Y * sy,
                     d.PictureArea.Width * sx, d.PictureArea.Height * sy));
         }
@@ -494,15 +428,7 @@ public sealed class DetectionService : IDisposable
     {
         lock (_frameLock)
         {
-            if (_latestFrame != null &&
-                (_latestFrame.Rows != frame.Rows || _latestFrame.Cols != frame.Cols ||
-                 _latestFrame.Type() != frame.Type()))
-            {
-                _latestFrame.Dispose();
-                _latestFrame = null;
-            }
-            if (_latestFrame == null) _latestFrame = frame.Clone();
-            else frame.CopyTo(_latestFrame);
+            frame.CopyTo(_latestFrame ??= new Mat());
             _latestFrameUtc = DateTime.UtcNow;
         }
     }
@@ -518,48 +444,19 @@ public sealed class DetectionService : IDisposable
     }
 
     /// <summary>Spins (briefly) until the camera publishes a frame grabbed at or after
-    /// <paramref name="notBeforeUtc"/>, then clones it out (caller disposes). Returns false on
+    /// <paramref name="notBeforeUtc"/>, then clones it out (caller disposes). Returns null on
     /// timeout. Calibration uses this to discard stale frames captured before the chessboard was
     /// displayed — the settle margin baked into <paramref name="notBeforeUtc"/> must exceed the
     /// display-refresh + camera-exposure/transport latency. Never call it on the UI thread: a
     /// detection cycle waiting for that thread would stop all further frames.</summary>
-    private bool TryGetFrameAfter(DateTime notBeforeUtc, int timeoutMs, out Mat frame)
+    private Mat WaitForFrame(DateTime notBeforeUtc, int timeoutMs)
     {
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (true)
         {
-            lock (_frameLock)
-            {
-                if (_latestFrame != null && !_latestFrame.Empty() && _latestFrameUtc >= notBeforeUtc)
-                {
-                    frame = _latestFrame.Clone();
-                    return true;
-                }
-            }
-            if (DateTime.UtcNow >= deadline) { frame = null; return false; }
+            var frame = CloneLatestFrame(notBeforeUtc);
+            if (frame != null || DateTime.UtcNow >= deadline) return frame;
             System.Threading.Thread.Sleep(30);
-        }
-    }
-
-    // Owns its own clones — the tracker disposes a mini's crop when it takes a new one.
-    private void PublishCrops(Mat[] crops)
-    {
-        lock (_cropLock)
-        {
-            foreach (var c in _latestCrops) c?.Dispose();
-            if (crops == null || crops.Length == 0) { _latestCrops = Array.Empty<Mat>(); return; }
-            var copy = new Mat[crops.Length];
-            for (int i = 0; i < crops.Length; i++) copy[i] = crops[i]?.Clone() ?? new Mat();
-            _latestCrops = copy;
-        }
-    }
-
-    private void ClearLatestCrops()
-    {
-        lock (_cropLock)
-        {
-            foreach (var c in _latestCrops) c?.Dispose();
-            _latestCrops = Array.Empty<Mat>();
         }
     }
 
@@ -570,8 +467,8 @@ public sealed class DetectionService : IDisposable
     }
 
     /// <summary>
-    /// Detaches the current camera. If a tick owns it right now, the camera is handed
-    /// to that tick to dispose when it finishes — so we never dispose a VideoCapture
+    /// Detaches the current camera. If a tick owns it right now, that tick disposes it
+    /// when it finishes — so we never dispose a VideoCapture
     /// while a native Read is in flight (which can leave the DSHOW device locked).
     /// Never blocks, so it is safe to call from the UI thread.
     /// </summary>
@@ -581,40 +478,32 @@ public sealed class DetectionService : IDisposable
         lock (_gate)
         {
             if (_camera == null) return;
-            if (_ticking) _disposePending = _camera;
-            else cam = _camera;
+            if (_camera != _busyCamera) cam = _camera;
             _camera = null;
             _openIndex = -1;
         }
         cam?.Dispose();
         ClearLatestFrame();
-        ClearLatestCrops();
     }
 
     public void Dispose()
     {
-        _disposed = true;
-        StopTimer();
-        ICameraSource cam = null;
-        bool disposeDetectorNow = false;
+        bool ticking;
         lock (_gate)
         {
-            if (_ticking)
-            {
-                // The in-flight tick will dispose the camera (and the detector) on exit.
-                if (_camera != null) { _disposePending = _camera; _camera = null; _openIndex = -1; }
-            }
-            else
-            {
-                cam = _camera;
-                _camera = null;
-                _openIndex = -1;
-                disposeDetectorNow = true;
-            }
+            if (_disposed) return;
+            _disposed = true;
+            ticking = _busyCamera != null;
         }
-        cam?.Dispose();
-        if (disposeDetectorNow) { _detector.Dispose(); _tracker.Dispose(); }
+        StopTimer();
+        DetachCamera();
         ClearLatestFrame();
-        ClearLatestCrops();
+        if (!ticking) DisposeDetection(); // otherwise the tick does when it finishes
+    }
+
+    private void DisposeDetection()
+    {
+        _detector.Dispose();
+        _tracker.Dispose();
     }
 }

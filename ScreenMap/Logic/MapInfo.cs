@@ -50,9 +50,7 @@ public class Operation
 
 public enum OperationType
 {
-    [DataMember(Name="R")]
     RevealAt,
-    [DataMember(Name="H")]
     Hide,
     // Stored in the JSON as a number, so new values go last.
     RevealAll
@@ -68,4 +66,5 @@ public class Mark
     [DataMember] public int Id;
 
     public PointF AsPoint => new(X, Y);
+    public RectangleF Bounds => AsPoint.RectByCenter(Radius);
 }

@@ -1,6 +1,5 @@
 @page "/"
 @inject GameEngine Engine
-@implements IDisposable
 
 <PageTitle>Model Trainer — fitness simulator</PageTitle>
 
@@ -16,7 +15,7 @@
 
         <!-- Left: paper doll + headline numbers -->
         <section class="doll-panel">
-            <div class="commit commit-top">
+            <div class="commit">
                 <button class="primary" disabled="@( _activity is null || _foods.Count == 0)" @onclick="Commit">
                     End the day →
                 </button>
@@ -34,25 +33,25 @@
             <StatBar Label="Weight"      Value="@Engine.Stats.Weight"     Unit="kg" Min="40" Max="120" Color="#76a9ff" />
             <StatBar Label="Body fat"    Value="@Engine.Stats.BodyFat"    Unit="%"  Min="6"  Max="50"  Color="#ff8a4a" Invert="true" />
             <StatBar Label="Muscle mass" Value="@Engine.Stats.MuscleMass" Unit="kg" Min="10" Max="50"  Color="#ff4d7e" />
-            <StatBar Label="Bust"        Value="@Engine.Stats.Bust"       Max="100" Color="#ff7ab6" />
+            <StatBar Label="Bust"        Value="@Engine.Stats.Bust"       Color="#ff7ab6" />
 
             <h2>Performance</h2>
-            <StatBar Label="Strength"    Value="@Engine.Stats.Strength"    Max="100" Color="#e6b500" />
-            <StatBar Label="Endurance"   Value="@Engine.Stats.Endurance"   Max="100" Color="#36c98f" />
-            <StatBar Label="Flexibility" Value="@Engine.Stats.Flexibility" Max="100" Color="#9b6cff" />
+            <StatBar Label="Strength"    Value="@Engine.Stats.Strength"    Color="#e6b500" />
+            <StatBar Label="Endurance"   Value="@Engine.Stats.Endurance"   Color="#36c98f" />
+            <StatBar Label="Flexibility" Value="@Engine.Stats.Flexibility" Color="#9b6cff" />
 
             <h2>Condition</h2>
-            <StatBar Label="Energy"      Value="@Engine.Stats.Energy"      Max="100" Color="#ffd24a" />
-            <StatBar Label="Mood"        Value="@Engine.Stats.Mood"        Max="100" Color="#ff7ab6" />
-            <StatBar Label="Health"      Value="@Engine.Stats.Health"      Max="100" Color="#7ed957" />
+            <StatBar Label="Energy"      Value="@Engine.Stats.Energy"      Color="#ffd24a" />
+            <StatBar Label="Mood"        Value="@Engine.Stats.Mood"        Color="#ff7ab6" />
+            <StatBar Label="Health"      Value="@Engine.Stats.Health"      Color="#7ed957" />
 
             <h2>Muscle tone</h2>
-            <StatBar Label="Chest" Value="@Engine.Stats.ChestTone" Max="100" Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Back"  Value="@Engine.Stats.BackTone"  Max="100" Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Arms"  Value="@Engine.Stats.ArmsTone"  Max="100" Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Abs"   Value="@Engine.Stats.AbsTone"   Max="100" Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Legs"  Value="@Engine.Stats.LegsTone"  Max="100" Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Glutes" Value="@Engine.Stats.GluteTone" Max="100" Color="#ff4d7e" Slim="true" />
+            <StatBar Label="Chest" Value="@Engine.Stats.ChestTone" Color="#ff4d7e" Slim="true" />
+            <StatBar Label="Back"  Value="@Engine.Stats.BackTone"  Color="#ff4d7e" Slim="true" />
+            <StatBar Label="Arms"  Value="@Engine.Stats.ArmsTone"  Color="#ff4d7e" Slim="true" />
+            <StatBar Label="Abs"   Value="@Engine.Stats.AbsTone"   Color="#ff4d7e" Slim="true" />
+            <StatBar Label="Legs"  Value="@Engine.Stats.LegsTone"  Color="#ff4d7e" Slim="true" />
+            <StatBar Label="Glutes" Value="@Engine.Stats.GluteTone" Color="#ff4d7e" Slim="true" />
         </section>
 
         <!-- Right: choices + log -->
@@ -61,7 +60,7 @@
             <div class="grid grid-activities">
                 @foreach (var a in Activity.All)
                 {
-                    var isSel = _activity?.Kind == a.Kind;
+                    var isSel = _activity == a;
                     <button class="card @(isSel ? "selected" : "")" @onclick="() => _activity = a" title="@a.Description">
                         <span class="emoji">@a.Emoji</span>
                         <span class="name">@a.Name</span>
@@ -79,7 +78,7 @@
                     <div class="grid grid-foods">
                         @foreach (var f in Food.All.Where(x => x.Tier == tier))
                         {
-                            var isSel = _foods.Any(x => x.Name == f.Name);
+                            var isSel = _foods.Contains(f);
                             <button class="card @(isSel ? "selected" : "")" @onclick="() => ToggleFood(f)" title="@f.Description">
                                 <span class="emoji">@f.Emoji</span>
                                 <span class="name">@f.Name</span>
@@ -137,20 +136,9 @@
     private Activity? _activity;
     private readonly List<Food> _foods = new();
 
-    protected override void OnInitialized()
-    {
-        Engine.Changed += OnChanged;
-    }
-
-    public void Dispose() => Engine.Changed -= OnChanged;
-
-    private void OnChanged() => InvokeAsync(StateHasChanged);
-
     private void ToggleFood(Food f)
     {
-        var existing = _foods.FindIndex(x => x.Name == f.Name);
-        if (existing >= 0) _foods.RemoveAt(existing);
-        else _foods.Add(f);
+        if (!_foods.Remove(f)) _foods.Add(f);
     }
 
     private void Commit()
@@ -161,11 +149,8 @@
         _foods.Clear();
     }
 
-    private static string FormatFoods(IReadOnlyList<Food> foods)
-    {
-        if (foods.Count == 0) return "";
-        return string.Join(" + ", foods.Select(f => $"{f.Emoji} {f.Name}"));
-    }
+    private static string FormatFoods(IReadOnlyList<Food> foods) =>
+        string.Join(" + ", foods.Select(f => $"{f.Emoji} {f.Name}"));
 
     private static string FormatFollowers(int n)
     {

@@ -1,7 +1,6 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
@@ -13,9 +12,8 @@ using ScreenMap.Logic.Tools;
 namespace ScreenMap.Tests;
 
 [TestFixture, Apartment(ApartmentState.STA)]
-public class UndoTests
+public class UndoTests : MapFileTests
 {
-    private string _dir;
     private string _mapFile;
     private MapTable _table;
     private GmMap Gm => _table.Gm;
@@ -23,25 +21,17 @@ public class UndoTests
     [SetUp]
     public void SetUp()
     {
-        _dir = Path.Combine(Path.GetTempPath(), "UndoTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-        _mapFile = Path.Combine(_dir, "map.png");
-        using (var bmp = new Bitmap(400, 400, PixelFormat.Format32bppArgb))
+        _mapFile = CreateMap(paint: bmp =>
         {
             for (int y = 0; y < 400; y++)
-            for (int x = 0; x < 400; x++)
-                bmp.SetPixel(x, y, Color.FromArgb(x / 2, y / 2, (x + y) / 4));
-            bmp.Save(_mapFile, ImageFormat.Png);
-        }
+                for (int x = 0; x < 400; x++)
+                    bmp.SetPixel(x, y, Color.FromArgb(x / 2, y / 2, (x + y) / 4));
+        });
         _table = new MapTable(_mapFile);
     }
 
     [TearDown]
-    public void TearDown()
-    {
-        _table.Dispose();
-        Directory.Delete(_dir, true);
-    }
+    public void TearDown() => _table.Dispose();
 
     // What the GM and the players see, and what would be saved.
     private static string State(MapTable table)
@@ -113,7 +103,7 @@ public class UndoTests
     {
         var start = State(_table);
         using var view = new GmMapView();
-        using var tool = new DefaultTool(Gm, view);
+        var tool = new DefaultTool(Gm, view);
         tool.OnMouseDown(new PointF(150, 200), MouseButtons.Left, Keys.None);
         for (int x = 160; x <= 250; x += 10)
             tool.OnMouseMove(new PointF(x, 200), MouseButtons.Left, Keys.None);

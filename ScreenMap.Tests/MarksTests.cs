@@ -1,7 +1,4 @@
-using System;
 using System.Drawing;
-using System.Drawing.Imaging;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using NUnit.Framework;
@@ -9,36 +6,16 @@ using NUnit.Framework;
 namespace ScreenMap.Tests;
 
 [TestFixture, Apartment(ApartmentState.STA)]
-public class MarksTests
+public class MarksTests : MapFileTests
 {
     private static readonly int MarkColor = Color.FromArgb(255, 255, 0, 0).ToArgb();
     // PlayersMap starts centered here, so it is the middle of every snapshot.
     private static readonly PointF ViewCenter = new(200, 200);
 
-    private string _dir;
-
-    [SetUp]
-    public void SetUp()
-    {
-        _dir = Path.Combine(Path.GetTempPath(), "MarksTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-    }
-
-    [TearDown]
-    public void TearDown() => Directory.Delete(_dir, true);
-
-    private string CreateMap(string name)
-    {
-        var file = Path.Combine(_dir, name + ".png");
-        using var bmp = new Bitmap(400, 400, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp)) g.Clear(Color.Blue);
-        bmp.Save(file, ImageFormat.Png);
-        return file;
-    }
 
     private string CreateSavedMapWithMark()
     {
-        var file = CreateMap("marked");
+        var file = CreateMap(Color.Blue, "marked");
         using var table = new MapTable(file);
         table.Gm.MarkAt(ViewCenter, 30, MarkColor);
         table.Gm.SaveMapInfo();
@@ -77,11 +54,11 @@ public class MarksTests
     [Test]
     public void LoadingAnotherMap_ClearsThePreviousMapsMarks()
     {
-        using var table = new MapTable(CreateMap("first"));
+        using var table = new MapTable(CreateMap(Color.Blue, "first"));
         table.Gm.MarkAt(ViewCenter, 30, MarkColor);
         Assert.That(table.PlayerPixel().ToArgb(), Is.EqualTo(MarkColor), "mark is shown first");
 
-        table.Gm.LoadMap(CreateMap("second"));
+        table.Gm.LoadMap(CreateMap(Color.Blue, "second"));
 
         Assert.That(table.PlayerPixel().ToArgb(), Is.EqualTo(Color.Tan.ToArgb()));
     }

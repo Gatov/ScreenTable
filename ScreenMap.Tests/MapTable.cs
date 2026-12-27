@@ -43,7 +43,7 @@ internal sealed class MapTable : IDisposable
     }
 
     public Bitmap PlayerImage() =>
-        _controller.RenderSnapshotBitmap(new Size(400, 400), includeDetections: false);
+        PlayersMap.RenderSnapshot(new Size(400, 400), includeDetections: false);
 
     public Color GmPixel(int x, int y)
     {

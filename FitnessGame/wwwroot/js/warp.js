@@ -3,97 +3,52 @@
 // supplied each frame by .NET. Renders by drawing each mesh triangle as
 // a clipped, affine-transformed copy of the source image.
 
-const state = new Map(); // canvasId -> { ctx, img, w, h }
-
-export async function init(canvasId, imageUrl) {
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) throw new Error("canvas not found: " + canvasId);
+export async function createRenderer(canvas, imageUrl) {
     const ctx = canvas.getContext("2d");
 
     const img = new Image();
     img.src = imageUrl;
     await img.decode();
+    const iw = img.naturalWidth, ih = img.naturalHeight;
 
     // Resize the canvas backing store so its aspect matches the source image.
     // Width is taken from the existing canvas attribute; height is derived.
-    const targetW = canvas.width;
-    const targetH = Math.round(targetW * img.naturalHeight / img.naturalWidth);
-    canvas.height = targetH;
-    canvas.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+    const w = canvas.width;
+    const h = canvas.height = Math.round(w * ih / iw);
+    canvas.style.aspectRatio = `${iw} / ${ih}`;
 
-    state.set(canvasId, { ctx, img, w: targetW, h: targetH });
-    return { w: img.naturalWidth, h: img.naturalHeight };
-}
+    return {
+        // vertsXY: 2*(N+1)*(N+1) warped vertex positions in normalized [0,1] coords.
+        render(vertsXY, N) {
+            ctx.clearRect(0, 0, w, h);
+            const stride = N + 1;
+            // For each quad, draw 2 triangles.
+            for (let j = 0; j < N; j++) {
+                for (let i = 0; i < N; i++) {
+                    const i00 = (j * stride + i) * 2;
+                    const i10 = (j * stride + (i + 1)) * 2;
+                    const i01 = ((j + 1) * stride + i) * 2;
+                    const i11 = ((j + 1) * stride + (i + 1)) * 2;
 
-// Optional debug overlay drawn after the warp. Pass null to skip.
-//   markers: [{x, y, color, label}]  (x,y normalized 0..1)
-export function setOverlay(canvasId, markers) {
-    const s = state.get(canvasId);
-    if (!s) return;
-    s.overlay = markers;
-}
+                    // Source UV corners (0..1)
+                    const u0 = i / N, u1 = (i + 1) / N;
+                    const v0 = j / N, v1 = (j + 1) / N;
 
-// vertsXY: Float64Array (or plain array) of length 2*(gridN+1)*(gridN+1)
-//          holding warped vertex positions in normalized [0,1] coords.
-export function render(canvasId, vertsXY, gridN) {
-    const s = state.get(canvasId);
-    if (!s) return;
-    const { ctx, img, w, h } = s;
+                    // Triangle 1: (i,j) (i+1,j) (i,j+1)
+                    drawTri(ctx, img, iw, ih, w, h,
+                        u0, v0, vertsXY[i00], vertsXY[i00 + 1],
+                        u1, v0, vertsXY[i10], vertsXY[i10 + 1],
+                        u0, v1, vertsXY[i01], vertsXY[i01 + 1]);
 
-    ctx.clearRect(0, 0, w, h);
-    ctx.imageSmoothingEnabled = true;
-
-    const N = gridN;
-    const stride = N + 1;
-    const iw = img.naturalWidth;
-    const ih = img.naturalHeight;
-
-    // For each quad, draw 2 triangles.
-    for (let j = 0; j < N; j++) {
-        for (let i = 0; i < N; i++) {
-            const i00 = (j * stride + i) * 2;
-            const i10 = (j * stride + (i + 1)) * 2;
-            const i01 = ((j + 1) * stride + i) * 2;
-            const i11 = ((j + 1) * stride + (i + 1)) * 2;
-
-            // Source UV corners (0..1)
-            const u0 = i / N, u1 = (i + 1) / N;
-            const v0 = j / N, v1 = (j + 1) / N;
-
-            // Triangle 1: (i,j) (i+1,j) (i,j+1)
-            drawTri(ctx, img, iw, ih, w, h,
-                u0, v0, vertsXY[i00], vertsXY[i00 + 1],
-                u1, v0, vertsXY[i10], vertsXY[i10 + 1],
-                u0, v1, vertsXY[i01], vertsXY[i01 + 1]);
-
-            // Triangle 2: (i+1,j) (i+1,j+1) (i,j+1)
-            drawTri(ctx, img, iw, ih, w, h,
-                u1, v0, vertsXY[i10], vertsXY[i10 + 1],
-                u1, v1, vertsXY[i11], vertsXY[i11 + 1],
-                u0, v1, vertsXY[i01], vertsXY[i01 + 1]);
-        }
-    }
-
-    if (s.overlay) {
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        for (const m of s.overlay) {
-            const px = m.x * w, py = m.y * h;
-            ctx.beginPath();
-            ctx.arc(px, py, 6, 0, Math.PI * 2);
-            ctx.fillStyle = m.color || "#ff3366";
-            ctx.globalAlpha = 0.8;
-            ctx.fill();
-            ctx.globalAlpha = 1;
-            ctx.lineWidth = 1.5;
-            ctx.strokeStyle = "#fff";
-            ctx.stroke();
-            if (m.label) {
-                ctx.fillStyle = "#fff";
-                ctx.font = "10px sans-serif";
-                ctx.fillText(m.label, px + 8, py + 3);
+                    // Triangle 2: (i+1,j) (i+1,j+1) (i,j+1)
+                    drawTri(ctx, img, iw, ih, w, h,
+                        u1, v0, vertsXY[i10], vertsXY[i10 + 1],
+                        u1, v1, vertsXY[i11], vertsXY[i11 + 1],
+                        u0, v1, vertsXY[i01], vertsXY[i01 + 1]);
+                }
             }
         }
-    }
+    };
 }
 
 // Draws a single textured triangle. Source coords are in UV [0,1],

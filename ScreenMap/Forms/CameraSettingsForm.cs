@@ -10,20 +10,14 @@ public class CameraSettingsForm : Form
     private readonly CameraSettings _settings;
     private readonly Func<int[]> _enumerateDevices;
     private readonly ComboBox _deviceCombo;
-    private readonly TrackBar _intervalSlider;
-    private readonly Label _intervalLabel;
-    private readonly TrackBar _thresholdSlider;
-    private readonly Label _thresholdLabel;
-    private readonly TrackBar _minSizeSlider;
-    private readonly Label _minSizeLabel;
-    private readonly TrackBar _distortionSlider;
-    private readonly Label _distortionLabel;
+    private readonly Func<double> _interval;
+    private readonly Func<double> _threshold;
+    private readonly Func<double> _minCells;
+    private readonly Func<double> _k1;
     private readonly CheckBox _enabledCheck;
     private readonly CheckBox _lockExposureCheck;
     private readonly CheckBox _showGmCheck;
     private readonly CheckBox _showFiguresCheck;
-
-    public CameraSettings Result => _settings;
 
     /// <param name="enumerateDevices">Finds camera indices; defaults to probing the real devices.</param>
     public CameraSettingsForm(CameraSettings settings, Func<int[]> enumerateDevices = null)
@@ -41,9 +35,6 @@ public class CameraSettingsForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-
-        // Width the sliders / combo should fill. Drives the dialog's overall width.
-        const int contentWidth = 440;
 
         var root = new TableLayoutPanel
         {
@@ -105,88 +96,20 @@ public class CameraSettingsForm : Form
             Padding = new Padding(8, 4, 8, 8),
         };
 
-        _intervalLabel = new Label { AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
-        _intervalSlider = new TrackBar
-        {
-            Dock = DockStyle.Fill,
-            MinimumSize = new Size(contentWidth, 0),
-            Minimum = 10,
-            Maximum = 50,
-            TickFrequency = 5,
-            Value = Math.Clamp((int)Math.Round(settings.IntervalSeconds * 10), 10, 50)
-        };
-        _intervalSlider.Tag = _intervalSlider.Value;
-        _intervalSlider.ValueChanged += (_, _) => UpdateIntervalLabel();
-        detectLayout.Controls.Add(_intervalLabel);
-        detectLayout.Controls.Add(_intervalSlider);
-        UpdateIntervalLabel();
-
+        _interval = AddSlider(detectLayout, settings.IntervalSeconds, 10, 10, 50, 5,
+            v => $"Detection interval: {v:0.0#} s");
         // Sensitivity = how different a patch must be from the map to count as an object.
-        _thresholdLabel = new Label { AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
-        _thresholdSlider = new TrackBar
-        {
-            Dock = DockStyle.Fill,
-            MinimumSize = new Size(contentWidth, 0),
-            Minimum = 20,
-            Maximum = 150,
-            TickFrequency = 10,
-            Value = Math.Clamp(settings.DiffThreshold, 20, 150)
-        };
-        _thresholdSlider.Tag = _thresholdSlider.Value;
-        _thresholdSlider.ValueChanged += (_, _) => UpdateThresholdLabel();
-        detectLayout.Controls.Add(_thresholdLabel);
-        detectLayout.Controls.Add(_thresholdSlider);
-        UpdateThresholdLabel();
-
-        // Smallest object that counts, in grid cells (one cell = one 2.5 cm token). The TrackBar is
-        // integer-only, so it counts in tenths of a cell.
-        _minSizeLabel = new Label { AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
-        _minSizeSlider = new TrackBar
-        {
-            Dock = DockStyle.Fill,
-            MinimumSize = new Size(contentWidth, 0),
-            Minimum = 3,
-            Maximum = 60,
-            SmallChange = 1,
-            LargeChange = 5,
-            TickFrequency = 5,
-            Value = Math.Clamp((int)Math.Round(settings.MinObjectCells * 10), 3, 60)
-        };
-        _minSizeSlider.Tag = _minSizeSlider.Value;
-        _minSizeSlider.ValueChanged += (_, _) => UpdateMinSizeLabel();
-        detectLayout.Controls.Add(_minSizeLabel);
-        detectLayout.Controls.Add(_minSizeSlider);
-        UpdateMinSizeLabel();
-
-        // Lens fisheye/barrel correction (OpenCV k1). The TrackBar is integer-only, so units
-        // map to k1 = value / 200.0 — a 0.005 step over the range lens calibration can produce.
-        _distortionLabel = new Label { AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
-        _distortionSlider = new TrackBar
-        {
-            Dock = DockStyle.Fill,
-            MinimumSize = new Size(contentWidth, 0),
-            Minimum = (int)(LensCalibrator.MinK1 * 200),
-            Maximum = (int)(LensCalibrator.MaxK1 * 200),
-            SmallChange = 1,
-            LargeChange = 5,
-            TickFrequency = 20,
-            Value = Math.Clamp((int)Math.Round(settings.LensDistortionK1 * 200),
-                (int)(LensCalibrator.MinK1 * 200), (int)(LensCalibrator.MaxK1 * 200))
-        };
-        _distortionSlider.Tag = _distortionSlider.Value;
-        _distortionSlider.ValueChanged += (_, _) => UpdateDistortionLabel();
-        detectLayout.Controls.Add(_distortionLabel);
-        detectLayout.Controls.Add(_distortionSlider);
-        UpdateDistortionLabel();
-
-        _lockExposureCheck = new CheckBox
-        {
-            Text = "Lock camera exposure (set 3 s after the camera starts)",
-            AutoSize = true,
-            Margin = new Padding(0, 4, 0, 4),
-            Checked = settings.LockExposure
-        };
-        detectLayout.Controls.Add(_lockExposureCheck);
+        _threshold = AddSlider(detectLayout, settings.DiffThreshold, 1, 20, 150, 10,
+            v => $"Sensitivity threshold: {v}  (lower = more sensitive)");
+        // Smallest object that counts, in grid cells (one cell = one 2.5 cm token).
+        _minCells = AddSlider(detectLayout, settings.MinObjectCells, 10, 3, 60, 5,
+            v => $"Min object size: {v:0.##} cell{(v == 1 ? "" : "s")} (one cell = 2.5 cm)");
+        // Lens fisheye/barrel correction (OpenCV k1), over the range lens calibration can produce.
+        _k1 = AddSlider(detectLayout, settings.LensDistortionK1, 200,
+            (int)(LensCalibrator.MinK1 * 200), (int)(LensCalibrator.MaxK1 * 200), 20,
+            v => $"Lens distortion: {v:0.000}  (0 = none)");
+        _lockExposureCheck = AddCheck(detectLayout, "Lock camera exposure (set 3 s after the camera starts)",
+            settings.LockExposure);
 
         detectGroup.Controls.Add(detectLayout);
         root.Controls.Add(detectGroup);
@@ -202,30 +125,9 @@ public class CameraSettingsForm : Form
             WrapContents = false,
             Padding = new Padding(8, 4, 8, 8),
         };
-        _enabledCheck = new CheckBox
-        {
-            Text = "Detection enabled",
-            AutoSize = true,
-            Margin = new Padding(0, 4, 0, 4),
-            Checked = settings.Enabled
-        };
-        _showGmCheck = new CheckBox
-        {
-            Text = "Show detections on GM view",
-            AutoSize = true,
-            Margin = new Padding(0, 4, 0, 4),
-            Checked = settings.ShowOnGmView
-        };
-        _showFiguresCheck = new CheckBox
-        {
-            Text = "Show figurine images (off = green circles)",
-            AutoSize = true,
-            Margin = new Padding(0, 4, 0, 4),
-            Checked = settings.ShowFigurines
-        };
-        displayLayout.Controls.Add(_enabledCheck);
-        displayLayout.Controls.Add(_showGmCheck);
-        displayLayout.Controls.Add(_showFiguresCheck);
+        _enabledCheck = AddCheck(displayLayout, "Detection enabled", settings.Enabled);
+        _showGmCheck = AddCheck(displayLayout, "Show detections on GM view", settings.ShowOnGmView);
+        _showFiguresCheck = AddCheck(displayLayout, "Show figurine images (off = green circles)", settings.ShowFigurines);
         displayGroup.Controls.Add(displayLayout);
         root.Controls.Add(displayGroup);
 
@@ -274,12 +176,10 @@ public class CameraSettingsForm : Form
     public void ApplyToSettings()
     {
         _settings.DeviceIndex = _deviceCombo.SelectedItem is DeviceItem item ? item.Index : 0;
-        // Read all of them before writing: each falls back to the current setting.
-        var (interval, threshold, minCells, k1) = (IntervalSeconds, DiffThreshold, MinObjectCells, LensDistortionK1);
-        _settings.IntervalSeconds = interval;
-        _settings.DiffThreshold = threshold;
-        _settings.MinObjectCells = minCells;
-        _settings.LensDistortionK1 = k1;
+        _settings.IntervalSeconds = _interval();
+        _settings.DiffThreshold = (int)_threshold();
+        _settings.MinObjectCells = _minCells();
+        _settings.LensDistortionK1 = _k1();
         _settings.LockExposure = _lockExposureCheck.Checked;
         _settings.Enabled = _enabledCheck.Checked;
         _settings.ShowOnGmView = _showGmCheck.Checked;
@@ -296,39 +196,38 @@ public class CameraSettingsForm : Form
         Padding = new Padding(6, 4, 6, 6),
     };
 
-    // Sliders move in coarse steps, but tuning and calibration store finer values. A slider the
-    // user has not moved therefore stands for the exact stored value, not its rounded position.
-    private double IntervalSeconds =>
-        Moved(_intervalSlider) ? _intervalSlider.Value / 10.0 : _settings.IntervalSeconds;
-    private int DiffThreshold =>
-        Moved(_thresholdSlider) ? _thresholdSlider.Value : _settings.DiffThreshold;
-    private double MinObjectCells =>
-        Moved(_minSizeSlider) ? _minSizeSlider.Value / 10.0 : _settings.MinObjectCells;
-    private double LensDistortionK1 =>
-        Moved(_distortionSlider) ? _distortionSlider.Value / 200.0 : _settings.LensDistortionK1;
-
-    // Each slider's starting position is kept in its Tag.
-    private static bool Moved(TrackBar slider) => slider.Tag is int start && slider.Value != start;
-
-    private void UpdateIntervalLabel()
+    /// <summary>Adds a slider under its caption and returns how to read its value. A TrackBar is
+    /// integer-only, so it counts in steps of 1/<paramref name="scale"/>.</summary>
+    private static Func<double> AddSlider(Control parent, double stored, double scale, int min, int max,
+        int tickFrequency, Func<double, string> caption)
     {
-        _intervalLabel.Text = $"Detection interval: {IntervalSeconds:0.0#} s";
+        int start = Math.Clamp((int)Math.Round(stored * scale), min, max);
+        var label = new Label { AutoSize = true, Margin = new Padding(0, 6, 0, 0) };
+        var slider = new TrackBar
+        {
+            Dock = DockStyle.Fill,
+            MinimumSize = new Size(440, 0), // drives the dialog's overall width
+            Minimum = min,
+            Maximum = max,
+            TickFrequency = tickFrequency,
+            Value = start
+        };
+        slider.ValueChanged += (_, _) => label.Text = caption(Value());
+        label.Text = caption(Value());
+        parent.Controls.Add(label);
+        parent.Controls.Add(slider);
+        return Value;
+
+        // Tuning and calibration store finer values than the slider's steps. A slider the user has not
+        // moved therefore stands for the exact stored value, not its rounded position.
+        double Value() => slider.Value == start ? stored : slider.Value / scale;
     }
 
-    private void UpdateThresholdLabel()
+    private static CheckBox AddCheck(Control parent, string text, bool isChecked)
     {
-        _thresholdLabel.Text = $"Sensitivity threshold: {DiffThreshold}  (lower = more sensitive)";
-    }
-
-    private void UpdateMinSizeLabel()
-    {
-        double cells = MinObjectCells;
-        _minSizeLabel.Text = $"Min object size: {cells:0.##} cell{(cells == 1 ? "" : "s")} (one cell = 2.5 cm)";
-    }
-
-    private void UpdateDistortionLabel()
-    {
-        _distortionLabel.Text = $"Lens distortion: {LensDistortionK1:0.000}  (0 = none)";
+        var box = new CheckBox { Text = text, AutoSize = true, Margin = new Padding(0, 4, 0, 4), Checked = isChecked };
+        parent.Controls.Add(box);
+        return box;
     }
 
     private void PopulateDevices()

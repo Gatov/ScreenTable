@@ -31,19 +31,6 @@ namespace ScreenMap
         private void InitializeComponent()
         {
             components = new System.ComponentModel.Container();
-            System.ComponentModel.ComponentResourceManager resources = new System.ComponentModel.ComponentResourceManager(typeof(GMMainForm));
-            DevExpress.Utils.SuperToolTip superToolTip1 = new DevExpress.Utils.SuperToolTip();
-            DevExpress.Utils.ToolTipTitleItem toolTipTitleItem1 = new DevExpress.Utils.ToolTipTitleItem();
-            DevExpress.Utils.ToolTipItem toolTipItem1 = new DevExpress.Utils.ToolTipItem();
-            DevExpress.Utils.SuperToolTip superToolTip2 = new DevExpress.Utils.SuperToolTip();
-            DevExpress.Utils.ToolTipTitleItem toolTipTitleItem2 = new DevExpress.Utils.ToolTipTitleItem();
-            DevExpress.Utils.ToolTipItem toolTipItem2 = new DevExpress.Utils.ToolTipItem();
-            DevExpress.Utils.SuperToolTip superToolTip3 = new DevExpress.Utils.SuperToolTip();
-            DevExpress.Utils.ToolTipTitleItem toolTipTitleItem3 = new DevExpress.Utils.ToolTipTitleItem();
-            DevExpress.Utils.ToolTipItem toolTipItem3 = new DevExpress.Utils.ToolTipItem();
-            DevExpress.Utils.SuperToolTip superToolTip4 = new DevExpress.Utils.SuperToolTip();
-            DevExpress.Utils.ToolTipTitleItem toolTipTitleItem4 = new DevExpress.Utils.ToolTipTitleItem();
-            DevExpress.Utils.ToolTipItem toolTipItem4 = new DevExpress.Utils.ToolTipItem();
             gmMapView1 = new GmMapView();
             barManager1 = new DevExpress.XtraBars.BarManager(components);
             bar1 = new DevExpress.XtraBars.Bar();
@@ -120,11 +107,6 @@ namespace ScreenMap
             barButtonItemSave.Id = 2;
             barButtonItemSave.ItemShortcut = new DevExpress.XtraBars.BarShortcut(System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.S);
             barButtonItemSave.Name = "barButtonItemSave";
-            toolTipTitleItem1.Text = "Save (Ctrl+S)";
-            toolTipItem1.Text = "Save current state of the map\r\nincluding revealed area and markers";
-            superToolTip1.Items.Add(toolTipTitleItem1);
-            superToolTip1.Items.Add(toolTipItem1);
-            barButtonItemSave.SuperTip = superToolTip1;
             barButtonItemSave.ItemClick += barButtonItemSave_ItemClick;
             // 
             // barCheckItemCalibrate
@@ -132,11 +114,6 @@ namespace ScreenMap
             barCheckItemCalibrate.Caption = "Calibrate grid";
             barCheckItemCalibrate.Id = 1;
             barCheckItemCalibrate.Name = "barCheckItemCalibrate";
-            toolTipTitleItem2.Text = "Calibration Tool";
-            toolTipItem2.Text = "Drag a square over several grid cells\r\nMouse Wheel - change the number of cells\r\nShift-Wheel or arrow keys - fine tune";
-            superToolTip2.Items.Add(toolTipTitleItem2);
-            superToolTip2.Items.Add(toolTipItem2);
-            barCheckItemCalibrate.SuperTip = superToolTip2;
             barCheckItemCalibrate.CheckedChanged += BarCheckItemCalibrateCheckedChanged;
             // 
             // barCheckItemMarks
@@ -144,11 +121,6 @@ namespace ScreenMap
             barCheckItemMarks.Caption = "Marks";
             barCheckItemMarks.Id = 5;
             barCheckItemMarks.Name = "barCheckItemMarks";
-            toolTipTitleItem3.Text = "Marking tool (M)";
-            toolTipItem3.Text = "Mouse Wheel - cycle through colors\r\nL-Button - Set marker (brush size)\r\nCtrl-L-Button - Clear marker";
-            superToolTip3.Items.Add(toolTipTitleItem3);
-            superToolTip3.Items.Add(toolTipItem3);
-            barCheckItemMarks.SuperTip = superToolTip3;
             barCheckItemMarks.CheckedChanged += barCheckItemMarks_CheckedChanged;
             //
             // barButtonItemOpen
@@ -275,11 +247,6 @@ namespace ScreenMap
             barListItemBrushes.Id = 3;
             barListItemBrushes.Name = "barListItemBrushes";
             barListItemBrushes.Strings.AddRange(new object[] { "0.5", "1", "2", "3", "4", "5", "8", "12" });
-            toolTipTitleItem4.Text = "Brush Size ([ and ])";
-            toolTipItem4.Text = "Brush size in cells";
-            superToolTip4.Items.Add(toolTipTitleItem4);
-            superToolTip4.Items.Add(toolTipItem4);
-            barListItemBrushes.SuperTip = superToolTip4;
             barListItemBrushes.ListItemClick += barListItemBrushes_ListItemClick;
             // 
             // bar3
@@ -357,7 +324,6 @@ namespace ScreenMap
             Controls.Add(barDockControlRight);
             Controls.Add(barDockControlBottom);
             Controls.Add(barDockControlTop);
-            IconOptions.Icon = (System.Drawing.Icon)resources.GetObject("GMMainForm.IconOptions.Icon");
             Margin = new System.Windows.Forms.Padding(6, 6, 6, 6);
             Name = "GMMainForm";
             Text = "GM View";

@@ -43,12 +43,10 @@ public static class CalibrationPatternRenderer
     }
 
     /// <summary>Draws the chessboard plus the four ArUco corner fiducials.</summary>
-    public static void DrawCalibrationBoard(Graphics g, SizeF clientSize) =>
-        DrawCalibrationBoard(g, clientSize, SizeF.Empty);
-
-    /// <summary>Draws the board as a small copy of a bigger screen, with the fiducials as they are there
-    /// (see <see cref="MarkerRenderer.DrawCornerFiducials(Graphics, SizeF, SizeF)"/>).</summary>
-    public static void DrawCalibrationBoard(Graphics g, SizeF clientSize, SizeF screenSize)
+    /// <param name="screenSize">When this is a small copy of a bigger screen, the size of that screen, to draw
+    /// the fiducials as they are there
+    /// (see <see cref="MarkerRenderer.DrawCornerFiducials(Graphics, SizeF, SizeF)"/>).</param>
+    public static void DrawCalibrationBoard(Graphics g, SizeF clientSize, SizeF screenSize = default)
     {
         Geometry(clientSize, out float ox, out float oy, out float sqW, out float sqH);
         var prevInterp = g.InterpolationMode;

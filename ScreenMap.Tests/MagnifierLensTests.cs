@@ -1,43 +1,29 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 using NUnit.Framework;
 using ScreenMap.Controls;
 using ScreenMap.Logic;
-using ScreenTable.Tools;
+using ScreenMap.Logic.Tools;
 
 namespace ScreenMap.Tests;
 
 [TestFixture, Apartment(ApartmentState.STA)]
-public class MagnifierLensTests
+public class MagnifierLensTests : MapFileTests
 {
     private const int Scale = 6;
     private const int Side = MagnifierLens.PixelsAcross * Scale;
     private static readonly Color MapColor = Color.FromArgb(255, 0, 0, 200);
     private static readonly Color LineColor = Color.FromArgb(255, 200, 0, 0);
 
-    private string _dir;
     private string _mapFile;
 
     [SetUp]
-    public void SetUp()
-    {
-        _dir = Path.Combine(Path.GetTempPath(), "MagnifierLensTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-        _mapFile = Path.Combine(_dir, "map.png");
-        using var bmp = new Bitmap(400, 400, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp))
-            g.Clear(MapColor);
-        bmp.SetPixel(100, 120, LineColor); // the only pixel that differs
-        bmp.Save(_mapFile, ImageFormat.Png);
-    }
-
-    [TearDown]
-    public void TearDown() => Directory.Delete(_dir, true);
+    public void SetUp() =>
+        _mapFile = CreateMap(MapColor, paint: bmp => bmp.SetPixel(100, 120, LineColor)); // the only pixel that differs
 
     [TestCase(100, 100, 120, 120, TestName = "Place_BelowAndRight")]
     [TestCase(450, 100, 330, 120, TestName = "Place_LeftAtTheRightEdge")]
@@ -89,7 +75,7 @@ public class MagnifierLensTests
     {
         using var map = new GmMap();
         map.LoadMap(_mapFile);
-        using var tool = new ToolCalibrate(map);
+        var tool = new ToolCalibrate(map);
         tool.OnMouseDown(new PointF(10, 10), MouseButtons.Left, Keys.None);
         tool.OnMouseMove(new PointF(330, 250), MouseButtons.Left, Keys.None);
         tool.OnMouseUp(new PointF(330, 250), MouseButtons.Left, Keys.None);
@@ -107,7 +93,7 @@ public class MagnifierLensTests
         using var view = new GmMapView();
         using var map = view.Map;
         view.OpenMap(_mapFile);
-        view.SetGridVisible(false);
+        view.Map.SetGridVisible(false);
         view.ZoomLevel = zoom;
         var mouse = new MouseEventArgs(MouseButtons.None, 0, (int)(100 * zoom), (int)(120 * zoom), 0);
 

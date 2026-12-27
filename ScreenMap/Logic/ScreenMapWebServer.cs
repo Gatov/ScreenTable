@@ -16,7 +16,6 @@ public class ScreenMapWebServer : IDisposable
     private readonly HttpListener _listener;
     private readonly Func<Size, byte[]> _renderSnapshot;
     private CancellationTokenSource _cts;
-    private Task _listenerTask;
 
     private static readonly Size SnapshotSize = new Size(1280, 720);
 
@@ -72,7 +71,7 @@ public class ScreenMapWebServer : IDisposable
         }
         error = null;
         _cts = new CancellationTokenSource();
-        _listenerTask = Task.Run(() => ListenAsync(_cts.Token));
+        _ = Task.Run(() => ListenAsync(_cts.Token));
         return true;
     }
 
@@ -92,43 +91,24 @@ public class ScreenMapWebServer : IDisposable
 
     private void HandleRequest(HttpListenerContext context)
     {
-        var path = context.Request.Url?.AbsolutePath ?? "";
-        if (path.EndsWith("/image.png", StringComparison.OrdinalIgnoreCase))
-            ServeImage(context);
-        else
-            ServeHtml(context);
-    }
-
-    private void ServeImage(HttpListenerContext context)
-    {
+        var response = context.Response;
         try
         {
-            var png = _renderSnapshot(SnapshotSize);
-            if (png == null)
+            var path = context.Request.Url?.AbsolutePath ?? "";
+            bool image = path.EndsWith("/image.png", StringComparison.OrdinalIgnoreCase);
+            var body = image ? _renderSnapshot(SnapshotSize) : Encoding.UTF8.GetBytes(HtmlPage);
+            if (body == null)
             {
-                context.Response.StatusCode = 503;
-                context.Response.Close();
+                response.StatusCode = 503;
                 return;
             }
-            context.Response.ContentType = "image/png";
-            context.Response.Headers["Cache-Control"] = "no-cache, no-store";
-            context.Response.ContentLength64 = png.Length;
-            context.Response.OutputStream.Write(png, 0, png.Length);
+            response.ContentType = image ? "image/png" : "text/html; charset=utf-8";
+            if (image) response.Headers["Cache-Control"] = "no-cache, no-store";
+            response.ContentLength64 = body.Length;
+            response.OutputStream.Write(body);
         }
-        catch { context.Response.StatusCode = 500; }
-        finally { context.Response.Close(); }
-    }
-
-    private void ServeHtml(HttpListenerContext context)
-    {
-        try
-        {
-            var bytes = Encoding.UTF8.GetBytes(HtmlPage);
-            context.Response.ContentType = "text/html; charset=utf-8";
-            context.Response.ContentLength64 = bytes.Length;
-            context.Response.OutputStream.Write(bytes);
-        }
-        finally { context.Response.Close(); }
+        catch { response.StatusCode = 500; }
+        finally { response.Close(); }
     }
 
     public void Dispose()

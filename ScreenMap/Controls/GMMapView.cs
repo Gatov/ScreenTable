@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
@@ -8,7 +7,6 @@ using DevExpress.Utils.Extensions;
 using ScreenMap.Logic;
 using ScreenMap.Vision;
 using ScreenMap.Logic.Tools;
-using ScreenTable.Tools;
 // ReSharper disable LocalizableElement
 
 namespace ScreenMap.Controls;
@@ -16,7 +14,7 @@ namespace ScreenMap.Controls;
 public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomable
 {
 
-    private readonly GmMap _map;
+    private readonly GmMap _map = new();
 
     private float _currentGmZoom = 1;
     private float _brushSize = 3;
@@ -57,8 +55,7 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         set
         {
             _currentGmZoom = value;
-            if (_map != null)
-                Size = _map.Size.Scale(_currentGmZoom);
+            Size = _map.Size.Scale(_currentGmZoom);
             Invalidate();
         }
     }
@@ -68,7 +65,6 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     {
         InitializeComponent();
         DoubleBuffered = true;
-        //Paint += OnPaint;
         PaintEx += OnPaintEx;
             
         MouseDown += OnMouseDown;
@@ -86,7 +82,7 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
                 args.Effect = DragDropEffects.Copy;
         };
         AllowDrop = true;
-        _map = new GmMap();
+        _map.OnRectUpdated += InvalidateMapRect;
         DragDrop += OnDragDrop;
     }
 
@@ -193,46 +189,29 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
 
     private void OnMouseWheel(object sender, MouseEventArgs e)
     {
-        if(_map == null) return;
-        if (_currentTool != null)
-        {
-            _currentTool.OnMouseWheel(e.Delta, ModifierKeys);
-            return;
-        }
+        _currentTool?.OnMouseWheel(e.Delta, ModifierKeys);
     }
 
     private void OnMouseUp(object sender, MouseEventArgs e)
     {
-        if(_map == null) return;
         if (_panning)
         {
             if (e.Button == MouseButtons.Left) Capture = false; // ends the pan
             return;
         }
-        var unscaledPoint = TranslateToUnscaledPoint(e.Location);
-        if (_currentTool != null)
-        {
-            _currentTool.OnMouseUp(unscaledPoint,e.Button, ModifierKeys);
-            return;
-        }
+        _currentTool?.OnMouseUp(TranslateToUnscaledPoint(e.Location), e.Button, ModifierKeys);
     }
 
     private void OnMouseMove(object sender, MouseEventArgs e)
     {
-        if(_map == null) return;
         if (_panning)
         {
             Pan();
             return;
         }
         UpdatePanMode(); // Alt may have changed while another window was active
-        var unscaledPoint = TranslateToUnscaledPoint(e.Location);
-        if (_currentTool != null)
-        {
-            _currentTool.OnMouseMove(unscaledPoint,e.Button, ModifierKeys);
-            InvalidateLens();
-            return;
-        }
+        _currentTool?.OnMouseMove(TranslateToUnscaledPoint(e.Location), e.Button, ModifierKeys);
+        InvalidateLens();
     }
 
 
@@ -241,28 +220,16 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     }
     private void OnPaintEx(object sender, XtraPaintEventArgs e)
     {
-        if(_map == null)
-            return;
-        //     throw new NotImplementedException();
-        // }
-        // protected override void OnDirectXPaint(GraphicsCache cache, UserLookAndFeel activeLookAndFeel)
-        // {
         var g = e.Cache;
         Rectangle clipRect = e.ClipRectangle;
-        //g.FillRectangle(Brushes.Aqua, new Rectangle(10, 10, 300, 300));
-        if (_map == null) return;
         g.ScaleTransform(_currentGmZoom, _currentGmZoom);
 
-        Stopwatch sw = Stopwatch.StartNew();
         var unscaledRect = new Rectangle(TranslateToUnscaledPoint(clipRect.Location),
             new Size(TranslateToUnscaledPoint(new Point(clipRect.Size))));
         unscaledRect.Inflate(1, 1);
         g.SetClip(unscaledRect);
         bool drawFog = _currentTool?.DrawFog !=false;
         _map.Draw(g, unscaledRect, drawFog);
-        //TODO: g.DrawRectangle(Pens.Aquamarine, Rectangle.Ceiling(_playerView.GetViewAreaInOriginal()));
-        sw.Stop();
-        System.Diagnostics.Debug.WriteLine($"GMControl.Paint: {sw.Elapsed} - {unscaledRect}");
         if (_currentTool != null && !(_panReady && _currentTool is DefaultTool)) // the hand replaces the brush
             _currentTool.OnPaint(g.Graphics, TranslateToUnscaledPoint(PointToClient(MousePosition)));
         DrawDetectionOverlay(g.Graphics);
@@ -287,7 +254,6 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
             UseWaitCursor = true;
             _map.LoadMap(file);
 
-            //this.Size = _map.OriginalImage.Size;
             ZoomLevel = 1; // reset
             InitializeTools();
             Invalidate();
@@ -328,69 +294,30 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
 
     private void InitializeTools()
     {
-        DetachTool(_toolCalibrate);
-        DetachTool(_defaultTool);
-        DetachTool(_markingTool);
-        _currentTool = null;
-
         _toolCalibrate = new ToolCalibrate(_map);
-        _toolCalibrate.RequiresRepaint += CurrentToolOnRequiresRepaint;
+        _toolCalibrate.RequiresRepaint += InvalidateMapRect;
         _defaultTool = new DefaultTool(_map, this);
         _defaultTool.SetBrushSize(_brushSize);
-        _defaultTool.RequiresRepaint+= CurrentToolOnRequiresRepaint;
+        _defaultTool.RequiresRepaint += InvalidateMapRect;
 
         _markingTool = new MarkingTool(_map, this);
         _markingTool.SetBrushSize(_brushSize);
-        _markingTool.RequiresRepaint+= CurrentToolOnRequiresRepaint;
+        _markingTool.RequiresRepaint += InvalidateMapRect;
 
         SetTool(_defaultTool);
     }
 
     private void DrawDetectionOverlay(Graphics g)
     {
-        if (_detectionStore == null || _showDetections == null || !_showDetections()) return;
-        var (dets, crops) = _detectionStore.SnapshotFrame();
-        if (dets.Length == 0) return;
-        bool figs = _showFigurines != null && _showFigurines();
-        var prev = g.CompositingMode;
-        var prevInterp = g.InterpolationMode;
-        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceOver;
-        using var fill = new SolidBrush(Color.FromArgb(80, Color.LimeGreen));
-        using var pen = new Pen(Color.FromArgb(220, Color.LimeGreen), 1f);
-        for (int i = 0; i < dets.Length; i++)
-        {
-            var d = dets[i];
-            var r = new RectangleF(d.Center.X - d.Radius, d.Center.Y - d.Radius, d.Radius * 2, d.Radius * 2);
-            var crop = figs && i < crops.Length ? crops[i] : null;
-            if (crop != null)
-            {
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.DrawImage(crop, d.PictureArea);
-            }
-            else
-            {
-                g.FillEllipse(fill, r);
-                g.DrawEllipse(pen, r);
-            }
-        }
-        g.InterpolationMode = prevInterp;
-        g.CompositingMode = prev;
+        if (_showDetections == null || !_showDetections()) return;
+        DetectionOverlay.Draw(g, _detectionStore, _showFigurines, 1f);
     }
 
-    public void InvalidateOverlay() => Invalidate();
-
-    private void DetachTool(ITool tool)
+    // An empty rectangle means the whole map.
+    private void InvalidateMapRect(RectangleF rect)
     {
-        if (tool == null) return;
-        tool.RequiresRepaint -= CurrentToolOnRequiresRepaint;
-        tool.Dispose();
-    }
-    private void CurrentToolOnRequiresRepaint(RectangleF obj)
-    {
-        if (obj.IsEmpty)
-            Invalidate();
-        else
-            Invalidate(Rectangle.Ceiling(TranslateToScaledRect(obj)));
+        if (rect.IsEmpty) Invalidate();
+        else Invalidate(Rectangle.Ceiling(rect.Scale(_currentGmZoom, _currentGmZoom)));
     }
 
     Point TranslateToUnscaledPoint(Point point)
@@ -401,27 +328,15 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
     {
         return new PointF(unscaledPoint.X * _currentGmZoom, unscaledPoint.Y * _currentGmZoom);
     }
-    RectangleF TranslateToScaledRect(RectangleF uRc)
-    {
-        return new RectangleF(uRc.X * _currentGmZoom, uRc.Y * _currentGmZoom,
-            uRc.Width * _currentGmZoom, uRc.Height * _currentGmZoom);
-    }
-    
-    
     private void OnMouseDown(object sender, MouseEventArgs e)
     {
-        if(_map == null || _panning) return;
+        if (_panning) return;
         if (_panReady && e.Button == MouseButtons.Left)
         {
             StartPan();
             return;
         }
-        var unscaledPoint = TranslateToUnscaledPoint(e.Location);
-        if (_currentTool != null)
-        {
-            _currentTool.OnMouseDown(unscaledPoint, e.Button, ModifierKeys);
-            return;
-        }
+        _currentTool?.OnMouseDown(TranslateToUnscaledPoint(e.Location), e.Button, ModifierKeys);
     }
 
     public void CalibrationMode(bool calibrate)
@@ -450,24 +365,6 @@ public partial class GmMapView : DevExpress.XtraEditors.XtraUserControl, IZoomab
         _brushSize = brushSizeInCells;
         _defaultTool?.SetBrushSize(brushSizeInCells);
         _markingTool?.SetBrushSize(brushSizeInCells);
-    }
-
-    public void SetGridVisible(bool show)
-    {
-        _map.SetGridVisible(show);
-        Invalidate();
-    }
-
-    public void SetGridLevel(int level)
-    {
-        _map.SetGridLevel(level);
-        Invalidate();
-    }
-
-    public void RevealAll()
-    {
-        _map.RevealAll();
-        Invalidate();
     }
 
     public void MarkingMode(bool mark)

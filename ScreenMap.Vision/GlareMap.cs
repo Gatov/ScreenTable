@@ -43,15 +43,14 @@ public sealed class GlareMap
         using var gray = light.CvtColor(ColorConversionCodes.BGR2GRAY);
         using var noticeable = new Mat();
         Cv2.Threshold(gray, noticeable, WeakestReflection, 255, ThresholdTypes.Binary);
-        using var speck = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(9, 9));
-        Cv2.MorphologyEx(noticeable, noticeable, MorphTypes.Open, speck); // dust and scratches
+        using var reach = FigurineDetector.Ellipse(9);
+        Cv2.MorphologyEx(noticeable, noticeable, MorphTypes.Open, reach); // dust and scratches
         double coverage = (double)Cv2.CountNonZero(noticeable) / (gray.Rows * gray.Cols);
 
         // Reach a little further than measured, for small movements and alignment errors.
         // The wider area takes in the soft edge of a reflection, but nothing further away.
-        using var reach = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(9, 9));
         Cv2.Dilate(light, light, reach);
-        using var area = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(25, 25));
+        using var area = FigurineDetector.Ellipse(25);
         Cv2.Dilate(noticeable, noticeable, area);
         using var elsewhere = new Mat();
         Cv2.BitwiseNot(noticeable, elsewhere);

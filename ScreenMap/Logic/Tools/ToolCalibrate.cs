@@ -1,17 +1,12 @@
 using System;
 using System.Drawing;
 using System.Windows.Forms;
-using DevExpress.Utils.Drawing;
-using ScreenMap.Logic;
 
-namespace ScreenTable.Tools;
+namespace ScreenMap.Logic.Tools;
 
 public class ToolCalibrate : ITool, IKeyTool, ILensTool
 {
     private readonly GmMap _map;
-    //private MapInfo _doc;
-
-
     private readonly int _minCalibrationCellSize = 2;
     private MapInfo _mapInfo;
     private float _calibrationCellSize = 0;
@@ -31,13 +26,9 @@ public class ToolCalibrate : ITool, IKeyTool, ILensTool
 
     public void OnMouseDown(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
     {
-        //if (modifiers.HasFlag(Keys.Shift))
-        {
-            _calibrationStart = unscaledPos;
-            _inSelection = true;
-            RequiresRepaint?.Invoke(RectangleF.Empty); // full repaint
-        }
-
+        _calibrationStart = unscaledPos;
+        _inSelection = true;
+        RequiresRepaint?.Invoke(RectangleF.Empty); // full repaint
     }
 
     public void OnMouseUp(PointF unscaledPos, MouseButtons buttons, Keys modifiers)
@@ -98,18 +89,9 @@ public class ToolCalibrate : ITool, IKeyTool, ILensTool
         if (cellSize >= _minCalibrationCellSize) // ignores clicks and accidental tiny drags
         {
             _calibrationCellSize = cellSize;
-            UpdateInfo();
+            _map.SetGrid((int)(_calibrationStart.X % cellSize), (int)(_calibrationStart.Y % cellSize), cellSize);
         }
         RequiresRepaint?.Invoke(RectangleF.Empty); // full repaint
-    }
-
-    private void UpdateInfo()
-    {
-        if (_calibrationCellSize > 0)
-        {
-            _map.SetGrid((int)(_calibrationStart.X % _calibrationCellSize),
-                (int)(_calibrationStart.Y % _calibrationCellSize), _calibrationCellSize);
-        }
     }
 
     public event Action<RectangleF> RequiresRepaint;
@@ -117,10 +99,6 @@ public class ToolCalibrate : ITool, IKeyTool, ILensTool
 
     public void OnPaint(Graphics graphics, Point unscaledCursorPoint)
     {
-        //graphics.ScaleTransform(1, 1);
-        //float minDistance = Math.Min(_calibrationCurrent.X - _calibrationStart.X,
-         //   _calibrationCurrent.Y - _calibrationStart.Y);
-        // we should fit at least _calibrationCells in this distance, se, limit the distance to be minimum _minCalibrationDistance
         using var pen = new Pen(Color.FromArgb(40, Color.Yellow), 1);
         using var cross = new Pen(Color.Orange, 1);
         var width = graphics.ClipBounds.Right;
@@ -128,13 +106,10 @@ public class ToolCalibrate : ITool, IKeyTool, ILensTool
 
         if (_calibrationCellSize >= _minCalibrationCellSize && !_inSelection)
         {
-            //_calibrationCellSize = minDistance / _calibrationCells; // we will fit 5 cells in there
-            float xOffset = _mapInfo.OffsetX;
-            float yOffset = _mapInfo.OffsetY;
             // draw a grid
-            for (float x = xOffset; x < width; x += _mapInfo.CellSize)
+            for (float x = _mapInfo.OffsetX; x < width; x += _mapInfo.CellSize)
                 graphics.DrawLine(pen, x, 0, x, height);
-            for (float y = yOffset; y < height; y += _mapInfo.CellSize)
+            for (float y = _mapInfo.OffsetY; y < height; y += _mapInfo.CellSize)
                 graphics.DrawLine(pen, 0, y, width, y);
         }
 
@@ -146,10 +121,6 @@ public class ToolCalibrate : ITool, IKeyTool, ILensTool
 
     }
     public string Hint => "Drag a square over several grid cells, then Wheel to change the number of cells. Shift-Wheel or arrow keys to fine tune. Alt-drag to move the map.";
-
-    public void Dispose()
-    {
-    }
 
     public void OnKeyDown(KeyEventArgs e)
     {

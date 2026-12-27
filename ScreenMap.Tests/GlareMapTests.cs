@@ -1,11 +1,9 @@
 using System;
 using System.Drawing;
-using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
 using NUnit.Framework;
 using OpenCvSharp;
-using OpenCvSharp.Extensions;
 using ScreenMap.Vision;
 using Size = System.Drawing.Size;
 
@@ -18,20 +16,13 @@ public class GlareMapTests
     private static readonly Size View = new(960, 540);
     private static readonly OpenCvSharp.Point Lamp = new(480, 270);
 
-    private static Mat ToBgr(Bitmap bmp)
-    {
-        using (bmp)
-        using (var bgra = BitmapConverter.ToMat(bmp))
-            return bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
-    }
-
-    private static Mat FilmMap() => ToBgr(TestSceneRenderer.RenderScene(View));
+    private static Mat FilmMap() => TestImages.FilmScene(View.Width, View.Height);
 
     private static Mat FilmBlack()
     {
-        var bmp = new Bitmap(View.Width, View.Height);
+        using var bmp = new Bitmap(View.Width, View.Height);
         using (var g = Graphics.FromImage(bmp)) CalibrationPatternRenderer.DrawBlackScreen(g, View);
-        return ToBgr(bmp);
+        return TestImages.ToBgr(bmp);
     }
 
     /// <summary>Adds the soft reflection of a lamp to a filmed screen.</summary>
@@ -154,45 +145,26 @@ public class GlareMapTests
         Assert.That(MeasureLamp().Coverage, Is.InRange(0.01, 0.05));
     }
 
-    [Test]
-    public void AutoSensitivity_DoesNotTuneAroundAMeasuredReflection()
-    {
-        using var frame = WithLamp(FilmMap());
-        Cv2.Circle(frame, 250, 270, 24, new Scalar(130, 130, 130), -1); // weaker than the lamp
-        using var view = TestSceneRenderer.RenderScene(View);
-
-        var result = new AutoTuner().TuneSensitivity(frame, view, 48, 0.5, 0.5, 0, 0, MeasureLamp());
-
-        Assert.That(result.Success, Is.True, result.Message);
-        using var detector = new FigurineDetector
-        {
-            DiffThreshold = result.DiffThreshold, MinObjectCells = result.MinObjectCells, PixelsPerCell = 48,
-            Glare = MeasureLamp()
-        };
-        detector.Detect(frame, view, out var dets);
-        Assert.That(dets.Select(d => (int)Math.Round(d.Center.X / 10) * 10), Is.EqualTo(new[] { 250 }));
-    }
-
     // The table of MiniatureDetectionTests.LightMinisOnADarkMap, at a sensitivity where its
     // reflections pass as minis. The board and the black screen were filmed an hour later.
     [Test]
     public void RealTable_ReflectionsAreNotReported_ButLightMinisAre()
     {
-        var dir = Path.Combine(TestContext.CurrentContext.TestDirectory, "SampleFrames", "LightMinis");
-        using var frame = Cv2.ImRead(Path.Combine(dir, "frame-1.jpg"));
-        using var board = Cv2.ImRead(Path.Combine(dir, "board-1.jpg"));
-        using var black = Cv2.ImRead(Path.Combine(dir, "black-1.jpg"));
-        using var view = (Bitmap)Image.FromFile(Path.Combine(dir, "view-1.png"));
+        const string folder = "LightMinis";
+        using var frame = TestImages.LoadFrame(folder, "frame-1.jpg");
+        using var board = TestImages.LoadFrame(folder, "board-1.jpg");
+        using var black = TestImages.LoadFrame(folder, "black-1.jpg");
+        using var view = TestImages.LoadView(folder, "view-1.png");
         using var detector = new FigurineDetector
         {
             DiffThreshold = 30, PixelsPerCell = 36, MinObjectCells = 1, ExpectedCount = 100,
-            LensDistortionK1 = 0.2, LensDistortionK2 = 0.01875, LensCenterXFrac = 0.51875, LensCenterYFrac = 0.5
+            Lens = new LensModel(0.2, 0.01875, 0.51875, 0.5)
         };
         detector.Glare = detector.MeasureGlare(black, board, view.Size);
 
         detector.Detect(frame, view, out var dets);
 
-        var seen = string.Join(" ", dets.Select(d => $"({d.Center.X:F0},{d.Center.Y:F0} r{d.Radius:F0} s{d.Score:F0})"));
+        var seen = TestImages.Describe(dets);
         bool Found(float x, float y) => dets.Any(d => Math.Abs(d.Center.X - x) < 22 && Math.Abs(d.Center.Y - y) < 22);
         Assert.That(Found(236, 171), Is.True, "pale mini: " + seen);
         Assert.That(Found(712, 167), Is.True, "bird: " + seen);
@@ -207,22 +179,22 @@ public class GlareMapTests
     [TestCase(55)]
     public void RealTable_MinisInTheLampLight_AreFound(int threshold)
     {
-        var dir = Path.Combine(TestContext.CurrentContext.TestDirectory, "SampleFrames", "LightMinis");
-        using var frame = Cv2.ImRead(Path.Combine(dir, "frame-2.jpg"));
-        using var board = Cv2.ImRead(Path.Combine(dir, "board-1.jpg"));
-        using var black = Cv2.ImRead(Path.Combine(dir, "black-1.jpg"));
-        using var view = (Bitmap)Image.FromFile(Path.Combine(dir, "view-1.png"));
+        const string folder = "LightMinis";
+        using var frame = TestImages.LoadFrame(folder, "frame-2.jpg");
+        using var board = TestImages.LoadFrame(folder, "board-1.jpg");
+        using var black = TestImages.LoadFrame(folder, "black-1.jpg");
+        using var view = TestImages.LoadView(folder, "view-1.png");
         using var detector = new FigurineDetector
         {
             DiffThreshold = threshold, PixelsPerCell = 36, MinObjectCells = 1, ExpectedCount = 100,
-            LensDistortionK1 = 0.3238, LensDistortionK2 = -0.0134, LensCenterXFrac = 0.516, LensCenterYFrac = 0.485
+            Lens = new LensModel(0.3238, -0.0134, 0.516, 0.485)
         };
         detector.Glare = detector.MeasureGlare(black, board, view.Size);
 
         detector.Detect(frame, view, out var dets);
 
         var lit = dets.Where(d => d.Center.X is > 440 and < 770 && d.Center.Y < 300).OrderBy(d => d.Center.X).ToArray();
-        var seen = string.Join(" ", dets.Select(d => $"({d.Center.X:F0},{d.Center.Y:F0} r{d.Radius:F0} s{d.Score:F0})"));
+        var seen = TestImages.Describe(dets);
         Assert.That(lit.Length, Is.EqualTo(2), "brown mini and bird, nothing else: " + seen);
         Assert.That(lit[0].Center.X, Is.EqualTo(509).Within(15), "brown mini: " + seen);
         Assert.That(lit[1].Center.X, Is.EqualTo(684).Within(25), "bird: " + seen);

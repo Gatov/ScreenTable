@@ -3,15 +3,6 @@ using System.Drawing;
 
 namespace ScreenMap.Vision;
 
-public enum DetectionStatus
-{
-    Idle,
-    Ok,
-    NoMarkers,
-    NoDevice,
-    Error
-}
-
 public sealed class DetectionStore : IDisposable
 {
     // A detection result and its aligned figurine crops, swapped as one immutable unit so a
@@ -33,7 +24,6 @@ public sealed class DetectionStore : IDisposable
     private readonly object _swapLock = new();
 
     private volatile string _statusText = "idle";
-    private DetectionStatus _status = DetectionStatus.Idle;
 
     public FigurineDetection[] Snapshot() => _current.Dets;
 
@@ -45,12 +35,11 @@ public sealed class DetectionStore : IDisposable
         return (f.Dets, f.Crops);
     }
 
-    public DetectionStatus Status => _status;
     public string StatusText => _statusText;
 
     /// <summary>Publishes a new detection result. The store takes ownership of <paramref name="crops"/>
     /// and disposes them once they age out of the reserve (or on <see cref="Dispose"/>).</summary>
-    public void Update(FigurineDetection[] detections, Bitmap[] crops, DetectionStatus status, string text)
+    public void Update(FigurineDetection[] detections, Bitmap[] crops, string text)
     {
         var frame = new Frame
         {
@@ -64,16 +53,11 @@ public sealed class DetectionStore : IDisposable
             _previous = _current; // keep the just-replaced frame alive one more cycle
             _current = frame;
         }
-        _status = status;
-        _statusText = text ?? string.Empty;
+        SetStatus(text);
         DisposeFrame(aged);
     }
 
-    public void SetStatus(DetectionStatus status, string text)
-    {
-        _status = status;
-        _statusText = text ?? string.Empty;
-    }
+    public void SetStatus(string text) => _statusText = text ?? string.Empty;
 
     private static void DisposeFrame(Frame f)
     {

@@ -5,7 +5,7 @@
     <div class="track">
         <div class="fill" style="width: @(Pct.ToString("0.0", CultureInfo.InvariantCulture))%; background: @Color;"></div>
     </div>
-    <div class="value">@Value.ToString("0.#")@(string.IsNullOrEmpty(Unit) ? "" : Unit)</div>
+    <div class="value">@Value.ToString("0.#")@Unit</div>
 </div>
 
 @code {

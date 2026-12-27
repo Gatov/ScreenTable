@@ -43,8 +43,7 @@ public class CalibrateLensFlowTests
         {
             using var bmp = new Bitmap(Screen.Width, Screen.Height);
             using (var g = Graphics.FromImage(bmp)) draw(g);
-            using var bgra = BitmapConverter.ToMat(bmp);
-            using var bgr = bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+            using var bgr = TestImages.ToBgr(bmp);
             var frame = new Mat();
             Cv2.CopyMakeBorder(bgr, frame, 60, 60, 60, 60, BorderTypes.Constant, Scalar.All(110));
             return frame;
@@ -163,15 +162,6 @@ public class CalibrateLensFlowTests
         Assert.That(settings.Glare, Is.Not.Null, result.Message);
     }
 
-    private sealed class StillCamera : ICameraSource
-    {
-        private readonly Mat _picture;
-        public StillCamera(Mat picture) => _picture = picture;
-        public bool IsOpen => true;
-        public bool TryGrab(out Mat frame) { frame = _picture; return true; }
-        public void Dispose() { }
-    }
-
     /// <summary>Part of an area where a black part of one picture lies on a white part of the other.</summary>
     private static double GhostedPart(Mat overlay, Rect area)
     {
@@ -186,8 +176,7 @@ public class CalibrateLensFlowTests
     [Test]
     public void RealTable_TheResultPictureIsNotGhosted()
     {
-        using var filmed = Cv2.ImRead(Path.Combine(TestContext.CurrentContext.TestDirectory,
-            "SampleFrames", "LightMinis", "board-1.jpg"));
+        using var filmed = TestImages.LoadFrame("LightMinis", "board-1.jpg");
         using var camera = new StillCamera(filmed);
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         using var store = new DetectionStore();

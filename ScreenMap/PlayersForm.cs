@@ -9,8 +9,6 @@ namespace ScreenMap
 {
     public partial class PlayersForm : DevExpress.XtraEditors.XtraForm
     {
-        private readonly PlayerController _playerController;
-        private readonly PlayersMapView _plyersView;
         private Rectangle _savedLocation;
 
         public bool IsFullscreen { get; private set; }
@@ -18,14 +16,10 @@ namespace ScreenMap
 
         public PlayersForm(PlayerController playerController)
         {
-            
-            _playerController = playerController;
             InitializeComponent();
-            _plyersView = new PlayersMapView();
-            _plyersView.Dock = DockStyle.Fill;
-            Controls.Add(_plyersView);
-            
-            playerController.SetView(_plyersView);
+            var view = new PlayersMapView { Dock = DockStyle.Fill };
+            Controls.Add(view);
+            playerController.SetView(view);
             this.KeyPreview = true;
             KeyDown+= OnKeyDown;
         }

@@ -1,8 +1,5 @@
-using System;
 using System.Drawing;
 using ScreenMap.Logic.Messages;
-using System.Drawing.Imaging;
-using System.IO;
 using System.Threading;
 using NUnit.Framework;
 using ScreenMap.Logic;
@@ -10,24 +7,12 @@ using ScreenMap.Logic;
 namespace ScreenMap.Tests;
 
 [TestFixture, Apartment(ApartmentState.STA)]
-public class GridStyleTests
+public class GridStyleTests : MapFileTests
 {
-    private string _dir;
     private string _mapFile;
 
     [SetUp]
-    public void SetUp()
-    {
-        _dir = Path.Combine(Path.GetTempPath(), "GridStyleTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-        _mapFile = Path.Combine(_dir, "map.png");
-        using var bmp = new Bitmap(400, 400, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp)) g.Clear(Color.Black);
-        bmp.Save(_mapFile, ImageFormat.Png);
-    }
-
-    [TearDown]
-    public void TearDown() => Directory.Delete(_dir, true);
+    public void SetUp() => _mapFile = CreateMap(Color.Black);
 
     [Test]
     public void DefaultStyle_IsHalfTransparentAndThin()
@@ -124,18 +109,7 @@ public class GridStyleTests
     public void GridInTheDetectorsPicture_CoversAsMuchAsOnTheTableScreen(int level)
     {
         var screenSize = new Size(5120, 2880);
-        using var map = new PlayersMap();
-        using (var image = new Bitmap(1200, 800))
-        using (var file = new MemoryStream())
-        {
-            using (var g = Graphics.FromImage(image)) g.Clear(Color.Black);
-            image.Save(file, ImageFormat.Png);
-            file.Position = 0;
-            map.Initialize(file, "map");
-        }
-        map.UpdateGrid(new GridDataMessage(22, 30, 40.81818f));
-        map.CenterAt(new PointF(600, 400));
-        map.RevealAll();
+        using var map = TestImages.RevealedPlayersMap(1200, 800, Color.Black, new GridDataMessage(22, 30, 40.81818f));
         map.SetGridStyle(new GridStyle(level));
 
         using var screen = new Bitmap(screenSize.Width, screenSize.Height);
@@ -178,7 +152,7 @@ public class GridStyleTests
         return mean.Val1 - mean.Val0;
     }
 
-    private static (long gm, long player) Measure(MapTable table)
+    private static (double gm, double player) Measure(MapTable table)
     {
         using var gm = table.GmImage();
         using var player = table.PlayerImage();
@@ -186,15 +160,10 @@ public class GridStyleTests
     }
 
     // Only the grid is yellow: the map is black, and the players' corner markers are black and white.
-    private static long Yellow(Bitmap bmp)
+    private static double Yellow(Bitmap bmp)
     {
-        long sum = 0;
-        for (int x = 0; x < bmp.Width; x += 2)
-            for (int y = 0; y < bmp.Height; y += 2)
-            {
-                var pixel = bmp.GetPixel(x, y);
-                sum += pixel.R - pixel.B;
-            }
-        return sum;
+        using var mat = OpenCvSharp.Extensions.BitmapConverter.ToMat(bmp);
+        var mean = OpenCvSharp.Cv2.Mean(mat);
+        return mean.Val2 - mean.Val0;
     }
 }

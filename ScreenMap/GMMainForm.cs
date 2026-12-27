@@ -3,7 +3,6 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Threading;
 using System.Windows.Forms;
 using DevExpress.Utils;
 using DevExpress.XtraBars;
@@ -14,7 +13,6 @@ using ScreenMap.Forms;
 using ScreenMap.Logic;
 using ScreenMap.Vision;
 using ScreenMap.Logic.Tools;
-using ScreenTable.Tools;
 
 namespace ScreenMap
 {
@@ -38,10 +36,11 @@ namespace ScreenMap
         public GMMainForm(string mapFile = null)
         {
             InitializeComponent();
+            using (var icon = typeof(GMMainForm).Assembly.GetManifestResourceStream("ScreenMap.Resources.GMMainForm.ico"))
+                IconOptions.Icon = new Icon(icon!);
             if (!string.IsNullOrWhiteSpace(mapFile))
                 Shown += (_, _) => gmMapView1.OpenMap(Path.GetFullPath(mapFile));
             InitializeToolbar();
-            // Add scrollbars tho the form so user can scroll to see all controls
             PlayerController controller = new PlayerController();
             _controller = controller;
             _playerView = new PlayersForm(controller);
@@ -57,24 +56,16 @@ namespace ScreenMap
             gmMapView1.Map.UndoChanged += UpdateUndoButtons;
             UpdateMapButtons();
             UpdateUndoButtons();
-            //controller.OnMessage += gmMapView1.
             xtraScrollableControl1.AlwaysScrollActiveControlIntoView = false;
 
             _cameraSettings = CameraSettings.Load();
             _detectionStore = new DetectionStore();
             // Player screen never shows detections (it is filmed). The web snapshot does.
-            controller.SetDetectionOverlay(_detectionStore, () => _cameraSettings.ShowFigurines);
+            controller.PlayersMap.SetDetectionOverlay(_detectionStore, () => _cameraSettings.ShowFigurines);
             gmMapView1.SetDetectionOverlay(_detectionStore,
                 () => _cameraSettings.ShowOnGmView, () => _cameraSettings.ShowFigurines);
 
-            _webServer = new ScreenMapWebServer(size =>
-            {
-                var cached = controller.TryGetCachedSnapshotPng(size);
-                if (cached != null) return cached;
-                return InvokeRequired
-                    ? (byte[])Invoke(() => controller.RenderSnapshotPng(size))
-                    : controller.RenderSnapshotPng(size);
-            });
+            _webServer = new ScreenMapWebServer(size => controller.GetSnapshotPng(size, SafeInvoke));
             if (!_webServer.TryStart(out var webError))
                 MessageBox.Show(webError, "ScreenMap Web Server", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
@@ -100,10 +91,7 @@ namespace ScreenMap
             KeyUp += (_, _) => gmMapView1.UpdatePanMode();
 
             InitializeDetectionService();
-            // Seed the spin without firing EditValueChanged (which would Save + re-Apply on every launch).
-            barEditItemMinis.EditValueChanged -= barEditItemMinis_EditValueChanged;
             barEditItemMinis.EditValue = _cameraSettings.ExpectedFigurines;
-            barEditItemMinis.EditValueChanged += barEditItemMinis_EditValueChanged;
         }
 
         // Alt alone would open the window menu, which then swallows the next key. Here it moves the map.
@@ -119,50 +107,43 @@ namespace ScreenMap
         {
             ToolbarIcons.Apply(barButtonItemOpen, "open", "Open (Ctrl+O)",
                 "Open a map image or its json file\nYou can also drop the file on the window");
-            ToolbarIcons.Apply(barButtonItemSave, "save");
+            ToolbarIcons.Apply(barButtonItemSave, "save", "Save (Ctrl+S)",
+                "Save current state of the map\nincluding revealed area and markers");
             ToolbarIcons.Apply(barButtonItemUndo, "undo", "Undo (Ctrl+Z)",
                 "Take back the last reveal, hide, mark or grid change");
             ToolbarIcons.Apply(barButtonItemRedo, "redo", "Redo (Ctrl+Y)",
                 "Apply the change again");
-            ToolbarIcons.Apply(barCheckItemCalibrate, "calibrate-grid");
-            ToolbarIcons.Apply(barCheckItemMarks, "marks");
-            ToolbarIcons.Apply(barListItemBrushes, "brush");
+            ToolbarIcons.Apply(barCheckItemCalibrate, "calibrate-grid", "Calibration Tool",
+                "Drag a square over several grid cells\nMouse Wheel - change the number of cells\nShift-Wheel or arrow keys - fine tune");
+            ToolbarIcons.Apply(barCheckItemMarks, "marks", "Marking tool (M)",
+                "Mouse Wheel - cycle through colors\nL-Button - Set marker (brush size)\nCtrl-L-Button - Clear marker");
+            ToolbarIcons.Apply(barListItemBrushes, "brush", "Brush Size ([ and ])",
+                "Brush size in cells", caption: true);
             ToolbarIcons.Apply(barCheckItemGrid, "grid", "Grid (G)",
-                "Show or hide the grid on the map");
+                "Show or hide the grid on the map", caption: true);
             // No icon: it belongs to the Grid button on its left.
             barEditItemGridLevel.PaintStyle = BarItemPaintStyle.CaptionInMenu;
-            var gridTip = new SuperToolTip();
-            gridTip.Items.AddTitle("Grid strength (- and +)");
-            gridTip.Items.Add("Makes the grid lines more opaque\nand, once they are solid, thicker");
-            barEditItemGridLevel.SuperTip = gridTip;
+            ToolbarIcons.SetTip(barEditItemGridLevel, "Grid strength (- and +)",
+                "Makes the grid lines more opaque\nand, once they are solid, thicker");
             repositoryItemGridLevel.Minimum = GridStyle.MinLevel;
             repositoryItemGridLevel.Maximum = GridStyle.MaxLevel;
             barEditItemGridLevel.EditValue = GridStyle.DefaultLevel;
             ToolbarIcons.Apply(barButtonItemRevealAll, "reveal-all", "Reveal all",
-                "Show the whole map to the players");
+                "Show the whole map to the players", caption: true);
             ToolbarIcons.Apply(barButtonItemShare, "share", "Share",
                 "Create a web link to the player view\nand copy it to the clipboard\nClick again to stop sharing");
             ToolbarIcons.Apply(barCheckItemPlayerWindow, "player-window", "Player window",
-                "Show or hide the window with the player view");
+                "Show or hide the window with the player view", caption: true);
             ToolbarIcons.Apply(barCheckItemSecondScreen, "second-screen", "Second screen",
-                "Show the player view full screen on the other screen\nClick again to return it to a window\nNeeds exactly two screens");
+                "Show the player view full screen on the other screen\nClick again to return it to a window\nNeeds exactly two screens", caption: true);
             ToolbarIcons.Apply(barButtonItemCamera, "camera", "Camera settings",
-                "Choose the camera and tune figurine detection");
+                "Choose the camera and tune figurine detection", caption: true);
             ToolbarIcons.Apply(barButtonItemPreview, "preview", "Camera preview",
                 "Show the live camera picture to aim the camera");
             ToolbarIcons.Apply(barButtonItemCalibrateLens, "calibrate-lens", "Calibrate lens",
-                "Correct lens distortion using a checkerboard\nshown on the player screen");
+                "Correct lens distortion using a checkerboard\nshown on the player screen", caption: true);
             ToolbarIcons.Apply(barEditItemMinis, "minis", "Minis",
                 "Number of figurines on the table\n0 - detect the number automatically");
-
-            // Their icons say enough, and with all the captions the toolbar does not fit the window.
-            foreach (var item in new BarItem[]
-                     {
-                         barButtonItemOpen, barButtonItemSave, barButtonItemUndo, barButtonItemRedo,
-                         barCheckItemCalibrate, barCheckItemMarks, barButtonItemShare, barButtonItemPreview,
-                         barEditItemMinis
-                     })
-                item.PaintStyle = BarItemPaintStyle.CaptionInMenu;
 
             // Wide enough to show the whole toolbar. Set here because the designer size is limited
             // to the screen before it is scaled down.
@@ -284,32 +265,29 @@ namespace ScreenMap
 
         private void InitializeDetectionService()
         {
-            _detectionService?.Dispose();
             _detectionService = new DetectionService(
                 _detectionStore,
                 // Detector diffs against a CLEAN map — never include the detection overlay,
                 // or its circles become diffs and feed back as more false detections.
-                size => SafeInvoke(() => _controller.RenderSnapshotBitmap(size, includeDetections: false)),
-                size => SafeInvoke(() => _controller.GetSnapshotViewRect(size)),
+                size => SafeInvoke(() => _controller.PlayersMap.RenderSnapshot(size, includeDetections: false)),
+                _ => SafeInvoke(() => _controller.PlayersMap.GetSnapshotViewRect()),
                 CameraSnapshotSize,
-                size => SafeInvoke(() => _controller.GetPixelsPerCell(size)),
+                size => SafeInvoke(() => _controller.PlayersMap.PixelsPerCell(size)),
                 // Called from the Calibrate-lens click handler on the UI thread,
                 // so no Invoke/SafeInvoke marshaling is needed here (unlike the callbacks above,
                 // which the background detection timer also calls).
                 screen => _controller.ShowCalibrationScreen(screen),
-                getScreenSize: () => SafeInvoke(() => _controller.GetScreenSize()),
-                getGrid: size => SafeInvoke(() => _controller.GetSnapshotGrid(size)));
+                getScreenSize: () => SafeInvoke(() => _controller.PlayersMap.ScreenSize),
+                getGrid: size => SafeInvoke(() => _controller.PlayersMap.GetSnapshotGrid(size)));
             _detectionService.DetectionsUpdated += OnDetectionsUpdated;
             _detectionService.Apply(_cameraSettings);
-            UpdateCameraStatus();
         }
 
         private T SafeInvoke<T>(Func<T> fn)
         {
             if (IsDisposed || !IsHandleCreated) return default;
             try { return (T)Invoke(fn); }
-            catch (ObjectDisposedException) { return default; }
-            catch (InvalidOperationException) { return default; }
+            catch (InvalidOperationException) { return default; } // also when disposed
         }
 
         private void OnDetectionsUpdated()
@@ -317,25 +295,21 @@ namespace ScreenMap
             if (IsDisposed) return;
             if (InvokeRequired) { BeginInvoke(new Action(OnDetectionsUpdated)); return; }
             _controller.InvalidateSnapshot();
-            gmMapView1.InvalidateOverlay();
-            UpdateCameraStatus();
+            gmMapView1.Invalidate();
+            ShowCameraStatus(_detectionStore.StatusText);
         }
 
-        private void UpdateCameraStatus()
-        {
-            barStaticItemCameraStatus.Caption = $"Camera: {_detectionStore.StatusText}";
-        }
-
-        // One-shot status override for actions (like lens calibration) whose outcome message is
-        // more useful to the user than the periodic detection-cycle status it would otherwise show.
-        private void UpdateCameraStatus(string message)
+        // Also shows the outcome of actions like lens calibration, until the next detection.
+        private void ShowCameraStatus(string message)
         {
             barStaticItemCameraStatus.Caption = $"Camera: {message}";
         }
 
         private void barEditItemMinis_EditValueChanged(object sender, EventArgs e)
         {
-            _cameraSettings.ExpectedFigurines = Convert.ToInt32(barEditItemMinis.EditValue ?? 0);
+            int count = Convert.ToInt32(barEditItemMinis.EditValue ?? 0);
+            if (count == _cameraSettings.ExpectedFigurines) return; // the constructor showing the saved number
+            _cameraSettings.ExpectedFigurines = count;
             _cameraSettings.Save();
             _detectionService.Apply(_cameraSettings);
         }
@@ -349,15 +323,11 @@ namespace ScreenMap
             try
             {
                 using var dlg = new CameraSettingsForm(_cameraSettings);
-                if (dlg.ShowDialog(this) == DialogResult.OK)
-                    _cameraSettings = dlg.Result;
+                dlg.ShowDialog(this); // OK writes into _cameraSettings and saves them
             }
             finally
             {
                 _detectionService.Apply(_cameraSettings);
-                UpdateCameraStatus();
-                gmMapView1.InvalidateOverlay();
-                _controller.InvalidateSnapshot();
             }
         }
 
@@ -380,7 +350,7 @@ namespace ScreenMap
                 Cursor = Cursors.Default;
             }
 
-            UpdateCameraStatus(result.Message);
+            ShowCameraStatus(result.Message);
 
             // Show the verification blend so the user can judge how well the corrected camera maps.
             if (result.AlignmentOverlay != null)
@@ -422,7 +392,6 @@ namespace ScreenMap
             }
         }
 
-        // Wait-cursor + failure-reporting wrapper for the auto-tune button.
         private void barButtonItemPreview_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             if (_previewForm != null && !_previewForm.IsDisposed)
@@ -506,12 +475,12 @@ namespace ScreenMap
                 "Reveal all", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
             if (answer != DialogResult.OK) return;
 
-            gmMapView1.RevealAll();
+            gmMapView1.Map.RevealAll();
         }
 
         private void barCheckItemGrid_CheckedChanged(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
-            gmMapView1.SetGridVisible(barCheckItemGrid.Checked);
+            gmMapView1.Map.SetGridVisible(barCheckItemGrid.Checked);
             UpdateGridSlider();
         }
 
@@ -519,7 +488,7 @@ namespace ScreenMap
         private void repositoryItemGridLevel_EditValueChanged(object sender, EventArgs e)
         {
             if (sender is ZoomTrackBarControl { EditValue: int level })
-                gmMapView1.SetGridLevel(level);
+                gmMapView1.Map.SetGridLevel(level);
         }
 
         // The slider would keep the focus after a drag and swallow the next shortcut key.
@@ -530,7 +499,7 @@ namespace ScreenMap
         {
             if (barEditItemGridLevel.Enabled)
             {
-                gmMapView1.SetGridLevel(gmMapView1.Map.Info.GridLevel + step);
+                gmMapView1.Map.SetGridLevel(gmMapView1.Map.Info.GridLevel + step);
                 UpdateGridSlider();
             }
             return true;

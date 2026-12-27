@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using OpenCvSharp;
 using OpenCvSharp.Aruco;
 using Point2f = OpenCvSharp.Point2f;
@@ -8,25 +9,26 @@ using Size = System.Drawing.Size;
 
 namespace ScreenMap.Vision;
 
-/// <summary>Outcome of a lens calibration fit. Cx/Cy are the principal point as a fraction of
-/// frame size (0..1); K1/K2 are radial distortion coefficients.</summary>
+/// <summary>Outcome of a lens calibration fit.</summary>
 public sealed class LensCalibrationResult
 {
     public bool Success;
-    public double Cx = 0.5, Cy = 0.5;
-    public double K1, K2;
+    public LensModel Lens = LensModel.None;
     public double RmsReprojPx = double.MaxValue;
     public string Message = "";
     /// <summary>Post-fit 50/50 blend of the corrected camera board over the reference board, for
     /// the user to judge mapping quality. Set by DetectionService; null on failure. Caller disposes.</summary>
-    public System.Drawing.Bitmap AlignmentOverlay;
+    public Bitmap AlignmentOverlay;
+
+    internal static LensCalibrationResult Failed(string message) => new() { Message = message };
 }
 
 /// <summary>
 /// Fits a parametric lens model (radial k1,k2 about a solved off-center principal point) from a
 /// single dense set of chessboard-corner correspondences between the camera frame and the known
 /// screen coordinates. A coarse grid search over (cx,cy,k1,k2) finds the right area and a simplex
-/// search refines it; for every candidate, an inner step solves the best-fit homography and measures corner reprojection RMS. No multi-view (screen is one plane).
+/// search refines it; for every candidate, an inner step solves the best-fit homography and measures corner
+/// reprojection RMS. No multi-view (screen is one plane).
 /// </summary>
 public sealed class LensCalibrator
 {
@@ -67,30 +69,27 @@ public sealed class LensCalibrator
     {
         if (detectedCorners == null || knownScreenCorners == null ||
             detectedCorners.Count != knownScreenCorners.Count || detectedCorners.Count < 8)
-            return new LensCalibrationResult { Success = false, Message = "corner sets missing or mismatched" };
+            return LensCalibrationResult.Failed("corner sets missing or mismatched");
 
-        var detected = new List<Point2f>(detectedCorners);
-        var known = new Point2f[knownScreenCorners.Count];
-        for (int i = 0; i < known.Length; i++)
-            known[i] = new Point2f(knownScreenCorners[i].X, knownScreenCorners[i].Y);
+        var detected = detectedCorners.ToArray();
+        var known = knownScreenCorners.Select(p => new Point2f(p.X, p.Y)).ToArray();
 
-        // Search ranges (see plan). lo/hi per axis: cxFrac, cyFrac, k1, k2.
-        double[] lo = { 0.35, 0.35, MinK1, -maxK2 };
-        double[] hi = { 0.65, 0.65, MaxK1, maxK2 };
-        double[] best = { 0.5, 0.5, 0.0, 0.0 };
-        // Seed with the actual RMS of the initial guess (centered, undistorted) so this baseline
-        // competes fairly against the grid samples. Without this, the coarse per-axis grids (which
-        // do not necessarily land exactly on 0.5/0.0) could never select the initial guess even
-        // when it is the true optimum, since it would never be evaluated against the objective.
-        // The search selects on the Tikhonov-penalized objective (rms + lambda*(k1^2+k2^2)) so that
-        // spurious sub-pixel-scale distortion is only reported when it buys a real RMS improvement;
-        // bestRms/bestObjective are tracked separately so the reported metric stays the pure RMS.
-        double bestRms = Reproject(detected, known, frameSize, best[0], best[1], best[2], best[3]);
+        // A candidate lens is an array: cxFrac, cyFrac, k1, k2.
+        double Rms(double[] v) => Reproject(detected, known, frameSize, ToLens(v));
         // k2 acts through a higher power of the distance, so the same effect takes a larger number.
         double k2Weight = MaxK2BoardOnly / maxK2;
-        double Objective(double rms, double k1, double k2) => IsUsable(k1, k2, frameSize)
-            ? rms + RegularizationLambda * (k1 * k1 + k2 * k2 * k2Weight * k2Weight) : double.MaxValue;
-        double bestObjective = Objective(bestRms, best[2], best[3]);
+        // The search selects on the Tikhonov-penalized objective (rms + lambda*(k1^2+k2^2)) so that
+        // spurious sub-pixel-scale distortion is only reported when it buys a real RMS improvement.
+        double Objective(double[] v) => IsUsable(v[2], v[3], frameSize)
+            ? Rms(v) + RegularizationLambda * (v[2] * v[2] + v[3] * v[3] * k2Weight * k2Weight)
+            : double.MaxValue;
+
+        double[] lo = { 0.35, 0.35, MinK1, -maxK2 };
+        double[] hi = { 0.65, 0.65, MaxK1, maxK2 };
+        // The initial guess (centered, undistorted) competes with the grid samples, which do not
+        // necessarily land exactly on it.
+        double[] best = { 0.5, 0.5, 0.0, 0.0 };
+        double bestObjective = Objective(best);
 
         const int samples = 5, passes = 3;
         double[] origLo = (double[])lo.Clone();
@@ -105,17 +104,15 @@ public sealed class LensCalibrator
             for (int i2 = 0; i2 < samples; i2++)
             for (int i3 = 0; i3 < samples; i3++)
             {
-                double cxF = lo[0] + i0 * step[0];
-                double cyF = lo[1] + i1 * step[1];
-                double k1 = lo[2] + i2 * step[2];
-                double k2 = lo[3] + i3 * step[3];
-                double rms = Reproject(detected, known, frameSize, cxF, cyF, k1, k2);
-                double objective = Objective(rms, k1, k2);
+                double[] candidate =
+                {
+                    lo[0] + i0 * step[0], lo[1] + i1 * step[1], lo[2] + i2 * step[2], lo[3] + i3 * step[3]
+                };
+                double objective = Objective(candidate);
                 if (objective < bestObjective)
                 {
                     bestObjective = objective;
-                    bestRms = rms;
-                    best[0] = cxF; best[1] = cyF; best[2] = k1; best[3] = k2;
+                    best = candidate;
                 }
             }
 
@@ -130,9 +127,8 @@ public sealed class LensCalibrator
 
         // The four parameters partly compensate each other, so the best fits form a narrow diagonal
         // valley that an axis-aligned grid cannot follow.
-        best = Refine(best, origLo, origHi, v =>
-            Objective(Reproject(detected, known, frameSize, v[0], v[1], v[2], v[3]), v[2], v[3]));
-        bestRms = Reproject(detected, known, frameSize, best[0], best[1], best[2], best[3]);
+        best = Refine(best, origLo, origHi, Objective);
+        double bestRms = Rms(best);
 
         const double edge = 0.005;
         if (best[2] <= MinK1 + edge || best[2] >= MaxK1 - edge)
@@ -147,13 +143,15 @@ public sealed class LensCalibrator
         return new LensCalibrationResult
         {
             Success = ok,
-            Cx = best[0], Cy = best[1], K1 = best[2], K2 = best[3],
+            Lens = ToLens(best),
             RmsReprojPx = bestRms,
             Message = ok
                 ? $"lens calibrated: cx={best[0]:F3} cy={best[1]:F3} k1={best[2]:F3} k2={best[3]:F3} (rms {bestRms:F2}px)"
                 : $"calibration failed: reprojection {bestRms:F1}px too high — reduce glare, refocus, retry"
         };
     }
+
+    private static LensModel ToLens(double[] v) => new(K1: v[2], K2: v[3], CenterXFrac: v[0], CenterYFrac: v[1]);
 
     // A real lens never folds the picture: a point further out also appears further out, up to the corners
     // of the frame.
@@ -233,23 +231,14 @@ public sealed class LensCalibrator
     }
 
     // RMS pixel error of the known corners after undistort(candidate) + best-fit homography.
-    private static double Reproject(IReadOnlyList<Point2f> detected, Point2f[] known, Size frame,
-        double cxFrac, double cyFrac, double k1, double k2)
+    private static double Reproject(Point2f[] detected, Point2f[] known, Size frame, LensModel lens)
     {
-        using var K = Mat.Eye(3, 3, MatType.CV_64FC1).ToMat();
-        K.Set<double>(0, 0, frame.Width);
-        K.Set<double>(1, 1, frame.Width);
-        K.Set<double>(0, 2, cxFrac * frame.Width);
-        K.Set<double>(1, 2, cyFrac * frame.Height);
-        using var dist = Mat.Zeros(1, 5, MatType.CV_64FC1).ToMat();
-        dist.Set<double>(0, 0, k1);
-        dist.Set<double>(0, 1, k2);
-
         // Undistort detected pixels to normalized ideal points (no new camera matrix => normalized).
-        var detArr = new Point2f[detected.Count];
-        for (int i = 0; i < detArr.Length; i++) detArr[i] = detected[i];
+        var (camera, distortion) = lens.GetMatrices(frame.Width, frame.Height);
+        using var K = camera;
+        using var dist = distortion;
         using var idealMat = new Mat();
-        Cv2.UndistortPoints(InputArray.Create(detArr), idealMat, K, dist);
+        Cv2.UndistortPoints(InputArray.Create(detected), idealMat, K, dist);
         if (!idealMat.GetArray(out Point2f[] ideal))
             throw new InvalidOperationException("UndistortPoints result Mat layout mismatch");
 
@@ -275,7 +264,7 @@ public sealed class LensCalibrator
         Size innerCornersRC, IReadOnlyDictionary<int, PointF[]> markerCorners = null)
     {
         if (frame == null || frame.Empty())
-            return new LensCalibrationResult { Success = false, Message = "no camera frame" };
+            return LensCalibrationResult.Failed("no camera frame");
 
         using var gray = frame.Channels() == 1 ? frame.Clone() : frame.CvtColor(ColorConversionCodes.BGR2GRAY);
         var pattern = new OpenCvSharp.Size(innerCornersRC.Width, innerCornersRC.Height);
@@ -288,7 +277,7 @@ public sealed class LensCalibrator
         }
         catch (OpenCvSharpException)
         {
-            ok = false; found = System.Array.Empty<Point2f>();
+            ok = false; found = Array.Empty<Point2f>();
         }
         if (!ok || found.Length != pattern.Width * pattern.Height)
         {
@@ -300,11 +289,8 @@ public sealed class LensCalibrator
                     new TermCriteria(CriteriaTypes.Eps | CriteriaTypes.MaxIter, 30, 0.01));
         }
         if (!ok || found.Length != pattern.Width * pattern.Height)
-            return new LensCalibrationResult
-            {
-                Success = false,
-                Message = "chessboard not found — clear the table, reduce glare, keep the whole board in view"
-            };
+            return LensCalibrationResult.Failed(
+                "chessboard not found — clear the table, reduce glare, keep the whole board in view");
 
         var frameSize = new Size(frame.Width, frame.Height);
         var detected = new List<Point2f>(OrientToTopLeft(found));
@@ -333,14 +319,11 @@ public sealed class LensCalibrator
 
     // FindChessboardCorners yields the grid with a 180-degree ambiguity (reversed or not, never
     // transposed). Normalize so index 0 is the corner nearest the frame's top-left.
-    private static IReadOnlyList<Point2f> OrientToTopLeft(Point2f[] found)
+    private static Point2f[] OrientToTopLeft(Point2f[] found)
     {
-        Point2f first = found[0], last = found[found.Length - 1];
-        double d0 = first.X * first.X + first.Y * first.Y;      // dist^2 from (0,0)
-        double dN = last.X * last.X + last.Y * last.Y;
-        if (d0 <= dN) return found;
-        var rev = new Point2f[found.Length];
-        for (int i = 0; i < found.Length; i++) rev[i] = found[found.Length - 1 - i];
-        return rev;
+        Point2f first = found[0], last = found[^1];
+        // Compare the squared distances from (0,0).
+        return first.X * first.X + first.Y * first.Y <= last.X * last.X + last.Y * last.Y
+            ? found : found.Reverse().ToArray();
     }
 }
