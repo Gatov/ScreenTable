@@ -21,16 +21,17 @@
 @if (ShowDebug)
 {
     <div class="warp-debug">
-        <div class="warp-debug-head">Morph debug (3D)</div>
-        @foreach (var key in MorphDrive.Groups)
+        <div class="warp-debug-head">Morph debug</div>
+        @foreach (var shape in MorphDrive.Shapes)
         {
+            var key = shape.Id;
             <div class="warp-row">
                 <span class="warp-label">@key</span>
-                <label>expand
-                    <input type="range" min="-0.10" max="0.10" step="0.002"
-                           value="@F(_debugExpand.GetValueOrDefault(key))"
+                <label><span></span>
+                    <input type="range" min="@F(shape.Min)" max="@F(shape.Max)" step="0.02"
+                           value="@F(_debug.GetValueOrDefault(key))"
                            @oninput="e => OnDebug(key, e.Value)" />
-                    <span>@F(_debugExpand.GetValueOrDefault(key))</span>
+                    <span>@F(_debug.GetValueOrDefault(key))</span>
                 </label>
             </div>
         }
@@ -42,13 +43,14 @@
     [Parameter, EditorRequired] public Stats S { get; set; } = new();
     [Parameter] public bool ShowDebug { get; set; }
 
-    // The blend shapes were built so that influence 1 equals the raster slider's end stop.
-    const double ExpandAtFullInfluence = 0.10;
+    /// <summary>How long the body takes to change shape when the stats move.</summary>
+    [Parameter] public int TransitionMs { get; set; }
 
     ElementReference _canvas;
     IJSObjectReference? _renderer;
     string? _error;
-    readonly Dictionary<string, double> _debugExpand = new();
+    readonly Dictionary<string, double> _debug = new();   // added on top of what the stats give
+    Dictionary<string, double>? _shown;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -57,7 +59,7 @@
         {
             await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/doll3d.js");
             _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, "assets/Muse.glb");
-            await Redraw();
+            await Redraw(0);
         }
         catch (JSException ex)
         {
@@ -66,15 +68,17 @@
         }
     }
 
-    protected override Task OnParametersSetAsync() => Redraw();
+    protected override Task OnParametersSetAsync() => Redraw(TransitionMs);
 
-    async Task Redraw()
+    async Task Redraw(int transitionMs)
     {
         if (_renderer is null) return;
-        var influences = MorphDrive.Groups.ToDictionary(
-            g => g,
-            g => (MorphDrive.Expand(S, g) + _debugExpand.GetValueOrDefault(g)) / ExpandAtFullInfluence);
-        await _renderer.InvokeVoidAsync("setMorphs", influences);
+        var influences = MorphDrive.Influences(S);
+        foreach (var (key, v) in _debug) influences[key] += v;
+        // The game re-renders on every click; restarting the same transition would stall it.
+        if (_shown is not null && influences.All(kv => _shown[kv.Key] == kv.Value)) return;
+        _shown = influences;
+        await _renderer.InvokeVoidAsync("setMorphs", influences, transitionMs);
     }
 
     async Task SetView(string view)
@@ -85,17 +89,17 @@
     Task OnDebug(string key, object? raw)
     {
         if (!double.TryParse(raw?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return Task.CompletedTask;
-        _debugExpand[key] = v;
-        return Redraw();
+        _debug[key] = v;
+        return Redraw(0);
     }
 
     Task ResetDebug()
     {
-        _debugExpand.Clear();
-        return Redraw();
+        _debug.Clear();
+        return Redraw(0);
     }
 
-    static string F(double v) => v.ToString("0.000", CultureInfo.InvariantCulture);
+    static string F(double v) => v.ToString("0.00", CultureInfo.InvariantCulture);
 
     public async ValueTask DisposeAsync()
     {

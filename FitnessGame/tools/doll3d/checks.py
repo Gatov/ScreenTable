@@ -1,5 +1,5 @@
-# Numeric checks for the morphs. Usage: checks.py doll.npz Alice.data.json
-import sys,json,numpy as np
+# Numeric checks for the morphs. Usage: checks.py doll.npz
+import sys,numpy as np
 z=np.load(sys.argv[1],allow_pickle=False); co=z['co'];T=z['T'];W=z['W'];hair=z['hair'];hand=z['hand'];weld=z['weld'];seam=z['seam']; names=list(z['names'])
 G=['breast','waist','abs','hips','thighs','calves']; D={g:z['d_'+g] for g in G}; X,Y,Z=co.T; bad=0
 def ok(c,m):
@@ -21,33 +21,47 @@ for g in G:
     print(f"{g:8s} {d.max()*1000:7.0f} {100*out.max()/d.max() if len(out) else 0:8.1f} {d[Z>.68].max()*1000:6.2f} {d[Z<-.80].max()*1000:5.2f} | "+' '.join(f'{a:.0f}x{b:.0f}' for a,b in ws))
     df=np.diff(r); mono=(df>0).all()
     ok(mono,f'{g}: size changes monotonically'); ok(d[Z>.68].max()<1e-4 and d[Z<-.80].max()<1e-4,f'{g}: head and feet do not move')
-    f=[flips(co+s*D[g]) for s in(-1,1)]; ok(max(f)<=80,f'{g}: flipped triangles {f} of {len(T)} (limit 0.1%)')
+    f=[flips(co+s*D[g]) for s in(-1,1)]; ok(max(f)<=len(T)//1000,f'{g}: flipped triangles {f} of {len(T)} (limit 0.1%)')
     _,cn=np.unique(weld,return_counts=True); sp=np.zeros((weld.max()+1,3)); np.add.at(sp,weld,D[g]); ok(np.abs(sp[weld]/cn[weld][:,None]-D[g]).max()<1e-6,f'{g}: split borders stay closed')
 # mirrored nearest-vertex symmetry
 rng=np.random.default_rng(0); I=rng.choice(np.where(torso)[0],1500,replace=False); mp=co[I]*[-1,1,1]
 nn=np.array([np.argmin(((co[torso]-q)**2).sum(1)) for q in mp]); near=np.linalg.norm(co[torso][nn]-mp,axis=1)<.01
 for g in G:
     a=D[g][I][near]*[-1,1,1]; b=D[g][torso][nn][near]; e=np.linalg.norm(a-b,axis=1); ok(np.percentile(e,95)<.12*np.linalg.norm(D[g],axis=1).max(),f'{g}: left/right symmetry, 95th pct error {np.percentile(e,95)*1000:.1f} mm')
-# game stats -> sliders, same formulas as WarpedDoll.razor
-def stats(fat=24,abs_=25,legs=25,glute=30,chest=25):
-    bust=min(100,max(0,12+fat*1.1+(chest-25)*.2))
-    return dict(breast=(bust-45)*.001,waist=(fat-24)*.0018-(abs_-25)*.0008,abs=-(abs_-25)*.0008,hips=(fat-24)*.002+(glute-30)*.0014,thighs=(fat-24)*.002+(legs-25)*.0008,calves=(fat-24)*.001+(legs-25)*.0006)
-S={'start':stats(),'lean 6% fat':stats(6),'50% fat':stats(50),'athlete':stats(14,95,95,95,90),'worst corner':stats(50,0,100,100,100)}
-for k,v in S.items():
-    p=co+sum(v[g]/.10*D[g] for g in G); f=flips(p); print(k,{a:round(b,3) for a,b in v.items()}); ok(f<=80,f'stats "{k}": flipped triangles {f}, max |slider| {max(map(abs,v.values())):.3f}')
-for s in(-1,1): f=flips(co+s*sum(D.values())); ok(f<=160,f'all sliders {s*.1:+.2f}: flipped triangles {f} (limit 0.2%)')
-# raster reference: same sliders through the WarpedDoll warp
-M=json.load(open(sys.argv[2])); N=120; u,v=np.meshgrid(np.arange(N+1)/N,np.arange(N+1)/N)
-def warp(ex):
-    cp=[(c['x'],c['y'],ex.get(g['id'],0),c['base_weight'],c['influence_radius']) for g in M['morph_groups'] for c in g['control_points']]+[(a['x'],a['y'],0,1.5,.18) for a in M['static_anchors']]
-    wx=np.zeros_like(u);wy=np.zeros_like(u);ws=np.zeros_like(u)
-    for x,y,e,w,r in cp:
-        dx,dy=u-x,v-y;d=np.hypot(dx,dy);t=np.clip(d/r,0,1);q=np.where(d<r,w*(1-t*t*(3-2*t)),0);i=np.where(d>1e-6,1/np.maximum(d,1e-6),0);wx+=q*e*dx*i;wy+=q*e*dy*i;ws+=q
-    k=ws>1e-6;return u+np.where(k,wx/np.where(k,ws,1),0),v+np.where(k,wy/np.where(k,ws,1),0)
-print('raster warp, folded grid quads (of',N*N,') at slider -.10/+.10:')
-for g in G:
-    o=[]
-    for s in(-.1,.1):
-        x,y=warp({g:s}); j=(x[:-1,1:]-x[:-1,:-1])*(y[1:,:-1]-y[:-1,:-1])-(x[1:,:-1]-x[:-1,:-1])*(y[:-1,1:]-y[:-1,:-1]); o.append(int((j<0).sum()))
-    print('  ',g,o)
+# ---- whole-body composition shapes
+B=['heavy1','heavy','lean','muscle']; C={g:z['d_'+g] for g in B}; vr=z['vr']; LIM=len(T)//1000
+armw=W[:,[i for i,k in enumerate(names) if 'Arm' in k or 'Hand' in k]].sum(1)
+def width(p,c,leg=False):                              # x and y extent of the slice whose vertices started at height c
+    m=torso&(abs(Z-c)<.012)&((vr==3) if leg else True); return np.array([np.ptp(p[m,0]),np.ptp(p[m,1])])
+for g in B:
+    f=flips(co+C[g]); ok(f<=LIM,f'{g}: flipped triangles {f} of {len(T)} (limit 0.1%)')
+    _,cn=np.unique(weld,return_counts=True); sp=np.zeros((weld.max()+1,3)); np.add.at(sp,weld,C[g]); ok(np.abs(sp[weld]/cn[weld][:,None]-C[g]).max()<1e-6,f'{g}: split borders stay closed')
+    ok(np.abs(C[g][Z>.80]).max()<1e-5 and np.abs(C[g][Z<-.90][:,1:]).max()<1e-5,f'{g}: skull still, shoes stay on the floor')
+H=co+C['heavy']; L=co+C['lean']; M=co+C['muscle']
+grow=lambda p,c,leg=False:(width(p,c,leg)-width(co,c,leg))*1000
+print('growth mm (width, depth)   heavy        lean        muscle')
+for n_,c,l in(('waist',.31,0),('belly',.20,0),('hips',.06,0),('thigh',-.26,1),('knee',-.34,1),('calf',-.48,1),('ankle',-.74,1)): print(f'  {n_:6s}',*(np.round(grow(p,c,l)).astype(int) for p in(H,L,M)))
+t,k,q=(grow(H,c,True).mean() for c in(-.26,-.34,-.48)); ok(k>.5*(t+q)/2,f'heavy: knee grows {k:.0f} mm, thigh {t:.0f}, calf {q:.0f} (at least half their mean)')
+t,k,q=(-grow(L,c,True).mean() for c in(-.26,-.34,-.48)); ok(k<.35*t,f'lean: knee shrinks {k:.1f} mm, thigh {t:.1f} (bone does not shrink)')
+def girth(p,u):                                        # mean distance from the left arm's bone line at u (0 shoulder, 1 elbow, 2 wrist)
+    a,b=(z['arm'][0],z['arm'][1]) if u<=1 else (z['arm'][1],z['arm'][2]); v=u if u<=1 else u-1; ab=b-a; t=(co-a)@ab/(ab@ab)
+    m=(armw>.9)&(X>0)&(abs(t-v)<.08); q=p[m]; q=q-q.mean(0); return np.linalg.norm(q-np.outer(q@ab/(ab@ab),ab),axis=1).mean()*1000
+gu,ge,gf=(girth(H,u)-girth(co,u) for u in(.55,.97,1.35)); ok(ge>.35*(gu+gf)/2,f'heavy: elbow radius grows {ge:.1f} mm, upper arm {gu:.1f}, forearm {gf:.1f} (no pinch)')
+bw=torso&(abs(Z-.06)<.04); back=C['heavy'][bw&(Y>.10),1].mean()*1000; out=(np.abs(C['heavy'][bw&(np.abs(X)>.19),0]).mean())*1000; ok(back>1.15*out,f'heavy: butt grows back {back:.0f} mm, hips out {out:.0f} mm per side')
+ok(np.abs(grow(M,.31)).max()<3,'muscle: waist unchanged')
+leggap=lambda p:min(p[(vr==3)&(abs(p[:,2]-h)<.012),0].min()-p[(vr==4)&(abs(p[:,2]-h)<.012),0].max() for h in np.arange(-.90,-.24,.02))
+gap0=leggap(co)
+for g,p in(('heavy1',co+C['heavy1']),('heavy',H),('lean',L),('muscle',M)):
+    gap=leggap(p); ok(gap>=min(gap0,0)-.0005,f'{g}: legs do not intersect, narrowest gap {gap*1000:.1f} mm (at rest {gap0*1000:.1f}, shoes touch)')
+# ---- game stats -> influences, same formulas as MorphDrive.cs
+def stats(fat=24,mass=22,chest=25,back=25,arms=25,abs_=25,legs=25,glute=30):
+    cl=lambda v:min(1,max(0,v)); tone=(chest+back+arms+abs_+legs+glute)/6
+    h=cl((fat-24)/11) if fat<=35 else cl((50-fat)/15)
+    return dict(heavy1=h,heavy=cl((fat-35)/15),lean=cl((24-fat)/18)**.8,muscle=min(1.2,max(0,(mass-22)/14*.6+(tone-26)/74*.6)),
+        breast=(chest-25)*.002,waist=-(abs_-25)*.004,abs=-(abs_-25)*.006,hips=(glute-30)*.004,thighs=(legs-25)*.003,calves=(legs-25)*.003)
+A_={**D,**C}; pose=lambda v:co+sum(v[g]*A_[g] for g in v)
+S={'start':stats(),'lean 6% fat':stats(6),'35% fat':stats(35),'50% fat':stats(50),'athlete':stats(14,36,95,95,95,95,95,95),'strong and heavy':stats(45,45,100,100,100,100,100,100),'untrained heavy':stats(50,10,0,0,0,0,0,0),'untrained lean':stats(6,10,0,0,0,0,0,0)}
+for k_,v in S.items(): f=flips(pose(v)); ok(f<=LIM,f'stats "{k_}": flipped triangles {f}')
+fs=np.arange(6,51,2); w=np.array([np.r_[width(pose(stats(f)),.31)[0],width(pose(stats(f)),.06)] for f in fs]); ok((np.diff(w,axis=0)>0).all(),'waist, hips and butt grow at every step from 6% to 50% fat')
+b0=width(pose(stats()),.31)[0]; h0=width(pose(stats()),.06); e_=width(pose(stats(50)),.06); print(f'50% fat vs start: waist {100*(width(pose(stats(50)),.31)[0]/b0-1):+.0f}%, hips {100*(e_[0]/h0[0]-1):+.0f}%, butt depth {100*(e_[1]/h0[1]-1):+.0f}%; 28% fat: waist {100*(width(pose(stats(28)),.31)[0]/b0-1):+.1f}%')
 print('FAILED',bad)

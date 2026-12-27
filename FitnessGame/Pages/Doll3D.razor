@@ -5,15 +5,14 @@
 
 <div class="game-shell">
     <header class="topbar">
-        <h1>Raster vs 3D doll</h1>
+        <h1>3D doll test</h1>
         <a class="reset" href="/">← Game</a>
     </header>
 
-    <div style="display:grid; grid-template-columns:repeat(3, minmax(260px, 1fr)); gap:16px;">
-        <section class="doll-panel"><WarpedDoll S="_stats" ShowDebug="true" /></section>
+    <div style="display:grid; grid-template-columns:repeat(2, minmax(260px, 1fr)); gap:16px;">
         <section class="doll-panel"><ModelDoll S="_stats" ShowDebug="true" /></section>
         <section class="stats-panel">
-            <h2>Stats (drive both)</h2>
+            <h2>Stats</h2>
             @foreach (var r in Rows)
             {
                 <div class="warp-row">
@@ -38,7 +37,10 @@
     static readonly Row[] Rows =
     {
         new("body fat", 6, 50, s => s.BodyFat, (s, v) => s.BodyFat = v),
+        new("muscle", 10, 50, s => s.MuscleMass, (s, v) => s.MuscleMass = v),
         new("chest", 0, 100, s => s.ChestTone, (s, v) => s.ChestTone = v),
+        new("back", 0, 100, s => s.BackTone, (s, v) => s.BackTone = v),
+        new("arms", 0, 100, s => s.ArmsTone, (s, v) => s.ArmsTone = v),
         new("abs", 0, 100, s => s.AbsTone, (s, v) => s.AbsTone = v),
         new("legs", 0, 100, s => s.LegsTone, (s, v) => s.LegsTone = v),
         new("glutes", 0, 100, s => s.GluteTone, (s, v) => s.GluteTone = v),
