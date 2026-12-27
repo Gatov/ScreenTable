@@ -30,19 +30,19 @@ public class Stats
     // 0..100 represents from flat to very full.
     public double Bust => Math.Clamp(12 + BodyFat * 1.1 + (ChestTone - 25) * 0.20, 0, 100);
 
-    public double Clamp(double v) => Math.Clamp(v, 0, 100);
+    private static double Clamp(double v) => Math.Clamp(v, 0, 100);
 
     public void Normalize()
     {
-        Energy = Math.Clamp(Energy, 0, 100);
-        Mood = Math.Clamp(Mood, 0, 100);
-        Health = Math.Clamp(Health, 0, 100);
+        Energy = Clamp(Energy);
+        Mood = Clamp(Mood);
+        Health = Clamp(Health);
         BodyFat = Math.Clamp(BodyFat, 6, 50);
         MuscleMass = Math.Clamp(MuscleMass, 10, 50);
         Weight = Math.Clamp(Weight, 40, 120);
-        Strength = Math.Clamp(Strength, 0, 100);
-        Endurance = Math.Clamp(Endurance, 0, 100);
-        Flexibility = Math.Clamp(Flexibility, 0, 100);
+        Strength = Clamp(Strength);
+        Endurance = Clamp(Endurance);
+        Flexibility = Clamp(Flexibility);
         ChestTone = Clamp(ChestTone);
         BackTone = Clamp(BackTone);
         ArmsTone = Clamp(ArmsTone);
@@ -50,6 +50,4 @@ public class Stats
         LegsTone = Clamp(LegsTone);
         GluteTone = Clamp(GluteTone);
     }
-
-    public Stats Clone() => (Stats)MemberwiseClone();
 }

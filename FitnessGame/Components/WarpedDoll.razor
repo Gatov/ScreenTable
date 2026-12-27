@@ -1,12 +1,10 @@
-@using System.Net.Http.Json
-@using System.Text.Json.Serialization
 @using System.Globalization
 @inject HttpClient Http
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
 <div class="warped-doll">
-    <canvas id="@_canvasId" width="280" height="560" class="doll-canvas"></canvas>
+    <canvas @ref="_canvas" width="280" height="560" class="doll-canvas"></canvas>
 </div>
 
 @if (ShowDebug && _mesh is not null)
@@ -16,7 +14,7 @@
         @foreach (var g in _mesh.MorphGroups)
         {
             var key = g.Id;
-            <div class="warp-row warp-row-1">
+            <div class="warp-row">
                 <span class="warp-label">@key</span>
                 <label>expand
                     <input type="range" min="-0.10" max="0.10" step="0.002"
@@ -35,57 +33,41 @@
     [Parameter] public bool ShowDebug { get; set; }
 
     const int GridN = 120;
-    readonly string _canvasId = "warped-doll-" + Guid.NewGuid().ToString("N")[..8];
+    ElementReference _canvas;
 
-    IJSObjectReference? _module;
+    IJSObjectReference? _renderer;
     MeshData? _mesh;
-    bool _initialized;
 
     readonly Dictionary<string, double> _debugExpand = new();
 
     // Buffer reused each frame.
     double[]? _verts;
+    List<Cp>? _drawn;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
 
-        _mesh = await LoadMeshNoCache()
+        _mesh = await MeshData.LoadAsync(Http)
                 ?? throw new InvalidOperationException("Failed to load Alice.data.json");
 
-        _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/warp.js");
-        await _module.InvokeAsync<object>("init", _canvasId, "assets/Alice.png");
+        await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/warp.js");
+        _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, "assets/Alice.png");
 
-        _initialized = true;
         StateHasChanged(); // show the debug panel now that _mesh is populated
         await Redraw();
     }
 
-    protected override async Task OnParametersSetAsync()
-    {
-        if (_initialized) await Redraw();
-    }
-
-    async Task<MeshData?> LoadMeshNoCache()
-    {
-        var url = $"assets/Alice.data.json?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
-        var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.SetBrowserRequestCache(BrowserRequestCache.NoStore);
-        req.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue
-        {
-            NoCache = true, NoStore = true, MustRevalidate = true
-        };
-        var resp = await Http.SendAsync(req);
-        resp.EnsureSuccessStatusCode();
-        return await resp.Content.ReadFromJsonAsync<MeshData>();
-    }
+    protected override Task OnParametersSetAsync() => Redraw();
 
     async Task Redraw()
     {
-        if (_module is null || _mesh is null) return;
+        if (_renderer is null || _mesh is null) return;
 
         // 1) Compute current per-control-point offsets from Stats + debug sliders.
-        var cps = BuildControlPoints();
+        var cps = BuildControlPoints(_mesh);
+        if (_drawn is not null && _drawn.SequenceEqual(cps)) return; // nothing moved since the last frame
+        _drawn = cps;
 
         // 2) Build warped vertex grid.
         var stride = GridN + 1;
@@ -103,12 +85,11 @@
             }
         }
 
-        await _module.InvokeVoidAsync("render", _canvasId, _verts, GridN);
+        await _renderer.InvokeVoidAsync("render", _verts, GridN);
     }
 
     // ---- Stats -> per-group "expand" amount in normalized image space.
     // Positive values puff the region outward; negative values pull it in.
-    // Mirrors the silhouette logic from the old PaperDoll.
     double GroupExpand(string id) => id switch
     {
         "breast" => (S.Bust - 45) * 0.0010,
@@ -120,12 +101,10 @@
         _ => 0
     };
 
-    List<Cp> BuildControlPoints()
+    List<Cp> BuildControlPoints(MeshData mesh)
     {
         var list = new List<Cp>();
-        if (_mesh is null) return list;
-
-        foreach (var g in _mesh.MorphGroups)
+        foreach (var g in mesh.MorphGroups)
         {
             var expand = GroupExpand(g.Id) + _debugExpand.GetValueOrDefault(g.Id);
             foreach (var cp in g.ControlPoints)
@@ -134,7 +113,7 @@
             }
         }
 
-        foreach (var a in _mesh.StaticAnchors)
+        foreach (var a in mesh.StaticAnchors)
         {
             // Pin: zero expansion, modest weight, generous radius so head/arms/feet stay put.
             list.Add(new Cp(a.X, a.Y, 0, 1.5, 0.18));
@@ -191,35 +170,11 @@
 
     public async ValueTask DisposeAsync()
     {
-        if (_module is not null)
+        if (_renderer is not null)
         {
-            try { await _module.DisposeAsync(); } catch { }
+            try { await _renderer.DisposeAsync(); } catch { }
         }
     }
 
     record Cp(double X, double Y, double Expand, double Weight, double Radius);
-
-    class MeshData
-    {
-        [JsonPropertyName("morph_groups")] public List<MorphGroup> MorphGroups { get; set; } = new();
-        [JsonPropertyName("static_anchors")] public List<Anchor> StaticAnchors { get; set; } = new();
-    }
-    class MorphGroup
-    {
-        [JsonPropertyName("id")] public string Id { get; set; } = "";
-        [JsonPropertyName("control_points")] public List<ControlPoint> ControlPoints { get; set; } = new();
-    }
-    class ControlPoint
-    {
-        [JsonPropertyName("side")] public string Side { get; set; } = "center";
-        [JsonPropertyName("x")] public double X { get; set; }
-        [JsonPropertyName("y")] public double Y { get; set; }
-        [JsonPropertyName("base_weight")] public double BaseWeight { get; set; } = 1;
-        [JsonPropertyName("influence_radius")] public double InfluenceRadius { get; set; } = 0.1;
-    }
-    class Anchor
-    {
-        [JsonPropertyName("x")] public double X { get; set; }
-        [JsonPropertyName("y")] public double Y { get; set; }
-    }
 }

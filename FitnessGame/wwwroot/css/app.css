@@ -6,8 +6,6 @@
     --muted: #9b95ad;
     --accent: #ff4d7e;
     --accent-2: #ffb14a;
-    --good: #7ed957;
-    --warn: #ff8a4a;
     --bad: #ff5b6e;
     --border: #34303d;
 }
@@ -146,13 +144,6 @@ html, body {
     background: linear-gradient(180deg, #2a2536 0%, #1d1b26 100%);
 }
 
-.paperdoll {
-    width: 100%;
-    max-width: 290px;
-    aspect-ratio: 280/540;
-}
-.doll-svg { width: 100%; height: 100%; display: block; }
-
 .warped-doll {
     width: 100%;
     max-width: 290px;
@@ -180,13 +171,10 @@ html, body {
 }
 .warp-row {
     display: grid;
-    grid-template-columns: 60px 1fr 1fr;
+    grid-template-columns: 60px 1fr;
     gap: 6px;
     align-items: center;
     margin: 2px 0;
-}
-.warp-row.warp-row-1 {
-    grid-template-columns: 60px 1fr;
 }
 .warp-row label {
     display: grid;

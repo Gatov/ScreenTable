@@ -6,50 +6,30 @@ public class TurnResult
 {
     public Activity Activity { get; init; } = default!;
     public IReadOnlyList<Food> Foods { get; init; } = Array.Empty<Food>();
-    public int CaloriesIn { get; init; }
-    public int CaloriesOut { get; init; }
-    public int Delta => CaloriesIn - CaloriesOut;
-    public Stats Before { get; init; } = default!;
-    public Stats After { get; init; } = default!;
-    public List<string> Log { get; } = new();
+    public int Delta { get; init; }
+    public IReadOnlyList<string> Log { get; init; } = Array.Empty<string>();
 }
 
 public class GameEngine
 {
     public Stats Stats { get; private set; } = new();
     public TurnResult? LastTurn { get; private set; }
-    public List<TurnResult> History { get; } = new();
-
-    public event Action? Changed;
 
     public void Reset()
     {
         Stats = new Stats();
         LastTurn = null;
-        History.Clear();
-        Changed?.Invoke();
     }
 
-    public TurnResult AdvanceDay(Activity activity, IReadOnlyList<Food> foods)
+    public void AdvanceDay(Activity activity, IReadOnlyList<Food> foods)
     {
         if (foods is null || foods.Count == 0)
             throw new ArgumentException("At least one meal is required.", nameof(foods));
 
-        var before = Stats.Clone();
         var log = new List<string>();
 
         var totalCalories = foods.Sum(f => f.Calories);
         var totalProtein  = foods.Sum(f => f.Protein);
-
-        // Aggregate food acts as the day's intake for training/protein calculations.
-        var aggregate = new Food
-        {
-            Name = string.Join(" + ", foods.Select(f => f.Name)),
-            Calories = totalCalories,
-            Protein  = totalProtein,
-            Carbs    = foods.Sum(f => f.Carbs),
-            Fat      = foods.Sum(f => f.Fat),
-        };
 
         // --- Energy ---
         // Negative EnergyCost = recovery, positive = drain.
@@ -69,11 +49,11 @@ public class GameEngine
         else log.Add("Maintenance calories.");
 
         // --- Apply activity-specific effects ---
-        ApplyActivity(activity, aggregate, log);
+        ApplyActivity(activity, totalProtein, log);
 
         // --- Food quality side-effects ---
         foreach (var f in foods)
-            ApplyFood(f, activity, log);
+            ApplyFood(f, log);
 
         // Low-protein muscle dip applies once for the whole day, not per meal.
         if (totalProtein < 25 && activity.Kind.ToString().StartsWith("Train"))
@@ -113,27 +93,13 @@ public class GameEngine
         Stats.Day += 1;
         Stats.Normalize();
 
-        var result = new TurnResult
-        {
-            Activity = activity,
-            Foods = foods.ToList(),
-            CaloriesIn = totalCalories,
-            CaloriesOut = activity.CaloriesBurned,
-            Before = before,
-            After = Stats.Clone()
-        };
-        result.Log.AddRange(log);
-
-        LastTurn = result;
-        History.Add(result);
-        Changed?.Invoke();
-        return result;
+        LastTurn = new TurnResult { Activity = activity, Foods = foods.ToList(), Delta = delta, Log = log };
     }
 
-    private void ApplyActivity(Activity a, Food food, List<string> log)
+    private void ApplyActivity(Activity a, int protein, List<string> log)
     {
         // Sufficient protein boosts muscle gain from training.
-        var proteinBoost = Math.Clamp(food.Protein / 40.0, 0.4, 1.4);
+        var proteinBoost = Math.Clamp(protein / 40.0, 0.4, 1.4);
 
         switch (a.Kind)
         {
@@ -213,7 +179,7 @@ public class GameEngine
         }
     }
 
-    private void ApplyFood(Food food, Activity activity, List<string> log)
+    private void ApplyFood(Food food, List<string> log)
     {
         switch (food.Tier)
         {
@@ -228,7 +194,6 @@ public class GameEngine
                 Stats.Energy += 3;
                 break;
             case FoodTier.Healthy:
-                Stats.Mood   += 0;
                 Stats.Health += 3;
                 Stats.Energy += 4;
                 log.Add($"{food.Emoji} {food.Name}: clean fuel.");
