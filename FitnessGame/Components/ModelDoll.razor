@@ -22,12 +22,14 @@
 </div>
 
 <div style="display:flex; justify-content:center; gap:12px;">
-    @foreach (var m in new[] { "still", "idle", "walk" })
+    @foreach (var m in new[] { "still", "idle", "walk", "active" })
     {
         <button class="link-btn" disabled="@(_loading || m == _motion)" aria-pressed="@(m == _motion ? "true" : "false")"
                 style="@(m == _motion ? "color:var(--text); text-decoration:none;" : null)" @onclick="() => SetMotion(m)">@m</button>
     }
 </div>
+
+<div class="doing" aria-hidden="@(_motion == "active" ? "false" : "true")">@(_motion == "active" ? Act.Caption : "")</div>
 
 @if (_error is not null)
 {
@@ -68,6 +70,9 @@
     [Parameter] public EventCallback<DollModel> ModelChanged { get; set; }
     [Parameter] public bool ShowDebug { get; set; }
 
+    /// <summary>What she does while "active".</summary>
+    [Parameter] public Act Act { get; set; } = Act.Rest;
+
     /// <summary>How long the body takes to catch up when the stats move. It can be given new stats before it has.</summary>
     [Parameter] public int TransitionMs { get; set; }
 
@@ -76,6 +81,7 @@
     string? _error;
     bool _loading = true;
     string _motion = "";
+    Act? _acting;
     double _bounce = 1;
     readonly Dictionary<string, double> _debug = new();   // added on top of what the stats give
     Dictionary<string, double>? _shown;
@@ -88,6 +94,7 @@
             await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/doll3d.js");
             _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, Model.File, Model.Gait);
             _motion = await _renderer.InvokeAsync<string>("motion");
+            await Perform();
             await Redraw(0);
         }
         catch (JSException ex)
@@ -116,7 +123,18 @@
         _loading = false;
     }
 
-    protected override Task OnParametersSetAsync() => Redraw(TransitionMs);
+    protected override async Task OnParametersSetAsync()
+    {
+        await Perform();
+        await Redraw(TransitionMs);
+    }
+
+    async Task Perform()
+    {
+        if (_renderer is null || _acting == Act) return;
+        _acting = Act;
+        await _renderer.InvokeVoidAsync("setAct", Act);
+    }
 
     async Task Redraw(int transitionMs)
     {

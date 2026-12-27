@@ -10,7 +10,7 @@ python -I 1_convert.py model.obj W/kitty.glb texture.png       # also copy model
 python -I RIG/build_rig.py RIG W/kitty.glb W/rigged.blend       # skeleton and skin weights
 python -I 3_morphs.py models/kitty.py W/rigged.blend W/doll     # weight cleanup, blend shapes, doll.glb
 python -I checks.py W/doll.npz
-node motion_checks.mjs [Name]                                   # idle, walk and springs on the shipped models
+node motion_checks.mjs [Name]                                   # idle, walk, springs and moves on the shipped models
 ```
 
 To add a body: write `models/<name>_hints.json` and `models/<name>.py`, run the steps above, copy `doll.glb` to
@@ -28,8 +28,12 @@ To add a body: write `models/<name>_hints.json` and `models/<name>.py`, run the 
 - Where a hand was fused to the clothes, `patch()` closes both sides, so arms can leave the body.
 - `Belly`, `*Butt` and `*Thigh` are soft bones: they only shift, driven by the springs in `wwwroot/js/doll-motion.js`.
 
-Motion is computed in the browser (`doll-motion.js`), there are no animation clips. Stride, foot width and how low the
-arms hang are set per body in `Models/DollModel.cs`; spring softness per body part is the `SOFT` table.
+Motion is computed in the browser (`doll-motion.js`), there are no animation clips. Stride, foot width, how low the
+arms hang and where the mouth is are set per body in `Models/DollModel.cs`; spring softness per body part is the `SOFT` table.
+
+Exercises and eating are in `doll-moves.js`, one entry each: it says where hips, feet and hands go, and `doll-motion.js`
+solves arms and legs. Adding an exercise takes an entry there and one in `Models/Exercise.cs` with the same key.
+`/doll3d` has a button for every move, and `motion_checks.mjs` checks them all. `Services/Routine.cs` picks what she does.
 
 Pick models in an A-pose with arms off the body and legs apart. A long tight dress or hands on the hips can be built
 (`HEM_BLEND`, `CLEAN`, `SLEEVE_TOP`), but they barely move.

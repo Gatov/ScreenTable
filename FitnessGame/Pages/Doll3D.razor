@@ -11,7 +11,7 @@
     </header>
 
     <div style="display:grid; grid-template-columns:repeat(2, minmax(260px, 1fr)); gap:16px;">
-        <section class="doll-panel"><ModelDoll @bind-Model="Engine.Doll" S="_stats" ShowDebug="true" /></section>
+        <section class="doll-panel"><ModelDoll @bind-Model="Engine.Doll" S="_stats" Act="_act" ShowDebug="true" /></section>
         <section class="stats-panel">
             <h2>Stats</h2>
             @foreach (var r in Rows)
@@ -26,12 +26,23 @@
                 </div>
             }
             <button class="link-btn" @onclick="() => _stats = new()">Reset stats</button>
+
+            <h2>Moves</h2>
+            <div style="display:flex; flex-wrap:wrap; gap:4px 12px;">
+                @foreach (var a in Acts)
+                {
+                    <button class="link-btn" aria-pressed="@(a == _act ? "true" : "false")" @onclick="() => _act = a">@a.Caption</button>
+                }
+            </div>
         </section>
     </div>
 </div>
 
 @code {
     Stats _stats = new();
+    Act _act = Act.Rest;
+
+    static readonly Act[] Acts = Exercise.All.Select(Act.Of).Concat(Food.All.Select(Act.Of)).Prepend(Act.Rest).ToArray();
 
     record Row(string Name, int Min, int Max, Func<Stats, double> Get, Action<Stats, double> Set);
 

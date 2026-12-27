@@ -157,6 +157,8 @@ html, body {
     background: #1a1822;
 }
 
+.doing { min-height: 1.3em; margin-top: 4px; font-size: 0.9rem; text-align: center; }
+
 .warp-debug {
     width: 100%;
     margin-top: 10px;

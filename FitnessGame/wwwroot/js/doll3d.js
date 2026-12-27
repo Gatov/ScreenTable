@@ -3,7 +3,7 @@
 // three.bundle.js is three.js 0.188.0 (core + GLTFLoader + OrbitControls) bundled with esbuild.
 import {
     WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, GLTFLoader, OrbitControls,
-    Mesh, CircleGeometry, ShaderMaterial
+    Mesh, CircleGeometry, ShaderMaterial, Group, CylinderGeometry, MeshStandardMaterial, Sprite, SpriteMaterial, CanvasTexture, SRGBColorSpace
 } from "./three.bundle.js";
 import { createMotion } from "./doll-motion.js";
 
@@ -27,6 +27,59 @@ function createFloor() {
     return floor;
 }
 
+/** Dumbbells and food. show() puts them where the hands are. */
+function createProps() {
+    const props = new Group(), metal = new MeshStandardMaterial({ color: 0x8a8f9c, roughness: 0.5 }), rubber = new MeshStandardMaterial({ color: 0xff4d7e, roughness: 0.7 });
+    const bar = new CylinderGeometry(0.009, 0.009, 0.13, 12), end = new CylinderGeometry(0.032, 0.032, 0.036, 20);
+    const bells = [0, 1].map(() => {
+        const bell = new Group();
+        for (const [shape, material, z] of [[bar, metal, 0], [end, rubber, -0.062], [end, rubber, 0.062]]) {
+            const part = new Mesh(shape, material);
+            part.rotation.x = Math.PI / 2;
+            part.position.z = z;
+            bell.add(part);
+        }
+        return bell;
+    });
+    const picture = document.createElement("canvas"), pen = picture.getContext("2d");
+    picture.width = picture.height = 128;
+    const texture = new CanvasTexture(picture);
+    texture.colorSpace = SRGBColorSpace;
+    const food = new Sprite(new SpriteMaterial({ map: texture, alphaTest: 0.05 }));
+    props.add(...bells, food);
+    let drawn = null;
+    return {
+        props,
+        show(held) {
+            bells.forEach((bell, i) => {
+                bell.visible = held?.kind === "weights";
+                if (!bell.visible) return;
+                bell.position.copy(held.hands[i].p);
+                bell.quaternion.copy(held.hands[i].q);
+                bell.scale.setScalar(Math.max(0.001, held.shown));
+            });
+            food.visible = held?.kind === "food" && held.left > 0;
+            if (!food.visible) return;
+            const { emoji, drink } = held.act;
+            if (emoji !== drawn) {
+                pen.clearRect(0, 0, 128, 128);
+                pen.font = '96px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+                pen.textAlign = "center";
+                pen.textBaseline = "middle";
+                pen.fillText(emoji, 64, 70);
+                texture.needsUpdate = true;
+                drawn = emoji;
+            }
+            food.position.copy(held.hands[0].p);
+            food.scale.setScalar(0.19 * held.shown * held.left);
+            food.material.rotation = drink ? -0.6 * held.bite : 0;
+        },
+        dispose() {
+            for (const o of [bar, end, metal, rubber, texture, food.material]) o.dispose();
+        }
+    };
+}
+
 // gait: see createMotion in doll-motion.js
 export async function createRenderer(canvas, modelUrl, gait) {
     const loader = new GLTFLoader();
@@ -40,8 +93,9 @@ export async function createRenderer(canvas, modelUrl, gait) {
     scene.add(new HemisphereLight(0xffffff, 0x9a9aa8, 2.2));
     const key = new DirectionalLight(0xffffff, 1.6);
     key.position.set(1.5, 2, 3);
-    const floor = createFloor();
-    scene.add(key, body, floor);
+    const floor = createFloor(), hands = createProps(), stage = new Group();   // the stage turns, the light stays
+    stage.add(body, floor, hands.props);
+    scene.add(key, stage);
 
     const meshesOf = root => {
         const found = [];
@@ -80,7 +134,7 @@ export async function createRenderer(canvas, modelUrl, gait) {
         draw();
     };
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let current = {}, easing = null, mode = calm.matches ? "still" : "idle", bounce = 1;
+    let current = {}, easing = null, mode = calm.matches ? "still" : "active", act = null, bounce = 1;
     let frame = 0, last = 0, disposed = false;
 
     // One loop drives both the change of shape and the movement; it stops when nothing moves.
@@ -99,7 +153,10 @@ export async function createRenderer(canvas, modelUrl, gait) {
                 easing = null;
             }
         }
-        motion.step(dt, mode, current, bounce);
+        motion.step(dt, mode, current, bounce, act);
+        stage.rotation.y = motion.facing * Math.PI / 180;
+        stage.position.x = motion.shift;
+        hands.show(motion.held);
         floor.material.uniforms.travelled.value = motion.travelled;
         floor.material.uniforms.walking.value = motion.walking;
         apply(current);
@@ -121,10 +178,15 @@ export async function createRenderer(canvas, modelUrl, gait) {
             } else easing = { to: target, ms };
             run();
         },
-        // "still", "idle" or "walk". Starts as "still" for people who asked their system for less motion.
+        // "still", "idle", "walk" or "active" (does what setAct says). Starts as "still" for people who asked their system for less motion.
         motion: () => mode,
         setMotion(name) {
             mode = name;
+            run();
+        },
+        // { move, emoji, drink }, see doll-moves.js. An unknown move is resting.
+        setAct(next) {
+            act = next;
             run();
         },
         // How much of the soft-body movement shows: 0 none, 1 natural
@@ -136,12 +198,12 @@ export async function createRenderer(canvas, modelUrl, gait) {
         async setModel(url, gait) {
             const next = (await loader.loadAsync(url)).scene;
             if (disposed) return;
-            scene.remove(body);
+            stage.remove(body);
             free();
             body = next;
             meshes = meshesOf(body);
             motion = createMotion(body, gait);
-            scene.add(body);
+            stage.add(body);
             run();
         },
         setView(name) {
@@ -156,6 +218,7 @@ export async function createRenderer(canvas, modelUrl, gait) {
             cancelAnimationFrame(frame);
             controls.dispose();
             free();
+            hands.dispose();
             floor.geometry.dispose();
             floor.material.dispose();
             renderer.dispose();

@@ -1,10 +1,11 @@
-// Checks idle, walk and springs on the shipped models without a browser.
+// Checks idle, walk, springs and every move of doll-moves.js on the shipped models without a browser.
 // Usage: node motion_checks.mjs [frames.json]   (needs wwwroot/js as ES modules, see README)
 import { readFileSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 const here = dirname(fileURLToPath(import.meta.url)), www = resolve(here, "../../wwwroot");
 const { createMotion } = await import(pathToFileURL(`${www}/js/doll-motion.js`));
+const { MOVES } = await import(pathToFileURL(`${www}/js/doll-moves.js`));
 const { Quaternion, Vector3 } = await import(pathToFileURL(`${www}/js/three.bundle.js`));
 
 function load(file) {
@@ -50,7 +51,7 @@ function skin(m, influences) {   // the same maths as the GPU: blend shapes, the
 let bad = 0;
 const ok = (c, m) => { bad += !c; console.log((c ? "PASS " : "FAIL ") + m); };
 const cs = readFileSync(resolve(here, "../../Models/DollModel.cs"), "utf8");
-const MODELS = [...cs.matchAll(/new\("(\w+)", "([^"]+)", new\(([^)]+)\)\)/g)].map(m => { const [stride, toeUp, stand, walk, armDrop] = m[3].split(",").map(Number); return { name: m[1], file: m[2], gait: { stride, toeUp, stand, walk, armDrop } }; });
+const MODELS = [...cs.matchAll(/new\("(\w+)", "([^"]+)", new\(([^)]+)\)\)/g)].map(m => { const [stride, toeUp, stand, walk, armDrop, mouthY, mouthZ] = m[3].split(",").map(Number); return { name: m[1], file: m[2], gait: { stride, toeUp, stand, walk, armDrop, mouthY, mouthZ } }; });
 ok(MODELS.length > 0, `read ${MODELS.length} models from DollModel.cs`);
 const BODIES = { lean: { lean: 1 }, start: {}, heavy: { heavy: 1 }, muscle: { muscle: 1.2 } };
 const only = process.argv[2];
@@ -80,6 +81,36 @@ for (const { name, file, gait } of MODELS) {
         console.log(`     springs, peak mm: ${Object.entries(off).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(", ")}`);
     }
     for (const b of ["LeftButt", "Belly", "LeftThigh"]) ok(swing.heavy[b] > swing.start[b] && swing.start[b] > swing.lean[b] && swing.muscle[b] < swing.start[b], `${name}: ${b} moves more with fat, less with muscle`);
+    for (const move of Object.keys(MOVES)) for (const [bn, inf] of [["lean", { lean: 1 }], ["heavy", { heavy: 1 }]]) {
+        g = fresh(); const dt = 1 / 30, act = { move, emoji: "x" }, cycle = MOVES[move].period * (move === "eat" ? 1 : 1 + 0.25 * (bn === "heavy"));
+        const from = Math.ceil(1.5 / cycle) * cycle, every = Math.max(1, Math.round(cycle / dt / 6));
+        let sink = 0, wide = 0, high = 0, finite = true, near = 1, slide = 0, drop = 0, prev = null;
+        for (let k = 0, t = 0; t < from + cycle; k++, t += dt) {
+            const lim = g.step(dt, "active", inf, 1, act); if (t < from) continue;
+            drop = Math.max(drop, lim.drop);
+            const P = g.world.P, now = [P.LeftToes, P.RightToes].map(p => p.clone());
+            if (prev && !MOVES[move].steps) now.forEach((p, s) => { const y0 = g.rest(s ? "RightToes" : "LeftToes").y; if (p.y < y0 + 1e-4 && prev[s].y < y0 + 1e-4) slide = Math.max(slide, Math.hypot(p.x - prev[s].x, p.z - prev[s].z)); });
+            prev = now;
+            if (move === "eat") near = Math.min(near, g.held.hands[0].p.distanceTo(g.lips()));
+            if (k % every) continue;
+            const v = skin(m, inf), a = g.facing * Math.PI / 180;
+            for (let i = 0; i < v.length; i += 3) {   // the front camera of doll3d.js: 22 degrees, half as wide as high, 5.4 away
+                const x = v[i] * Math.cos(a) + v[i + 2] * Math.sin(a) + g.shift, z = v[i + 2] * Math.cos(a) - v[i] * Math.sin(a), half = (5.4 - z) * Math.tan(11 * Math.PI / 180);
+                if (!Number.isFinite(x + z + v[i + 1])) finite = false;
+                sink = Math.min(sink, v[i + 1] + 0.95); wide = Math.max(wide, Math.abs(x) / (half / 2)); high = Math.max(high, Math.abs(v[i + 1]) / half);
+            }
+        }
+        ok(finite && sink > -0.012, `${name} ${bn} ${move}: nothing below the floor (${(sink * 1000).toFixed(1)} mm)`);
+        ok(wide < 1 && high < 1, `${name} ${bn} ${move}: stays in the picture (${(wide * 100).toFixed(0)}% of the width, ${(high * 100).toFixed(0)}% of the height)`);
+        ok(slide < 0.0015 && drop < 0.03, `${name} ${bn} ${move}: feet stay put (${(slide * 1000).toFixed(2)} mm per frame) and reach the ground (pelvis lowered ${(drop * 1000).toFixed(1)} mm)`);
+        if (move === "eat") ok(near < 0.06, `${name} ${bn}: food reaches the lips (${(near * 1000).toFixed(0)} mm)`);
+    }
+    g = fresh(); let leap = 0, before = null;   // changing from one move to the next, at the worst moments
+    for (let k = 0; k < 900; k++) {
+        const list = [...Object.keys(MOVES), "rest"]; g.step(1 / 60, "active", {}, 1, { move: list[Math.floor(k / 47) % list.length], emoji: "x" });
+        const now = ["LeftHand", "RightHand", "Head", "Hips"].map(b => g.world.P[b].clone()); if (before) now.forEach((p, i) => leap = Math.max(leap, p.distanceTo(before[i]))); before = now;
+    }
+    ok(leap < 0.05, `${name}: no jumps between moves (${(leap * 1000).toFixed(0)} mm per frame at most)`);
     const rates = [15, 30, 60, 144].map(fps => { const h = fresh(); let mx = 0; for (let k = 0; k < fps * 6; k++) { h.step(1 / fps, "walk", { heavy: 1 }); if (k > fps * 3) mx = Math.max(mx, m.bones.find(b => b.name === "Belly").position.distanceTo(restPos[m.bones.findIndex(b => b.name === "Belly")][0])); } return mx * 1000; });
     ok(Math.max(...rates) < 1.35 * Math.min(...rates), `${name}: springs do not depend on the frame rate, 15/30/60/144 fps: ${rates.map(r => r.toFixed(1)).join(" / ")} mm`);
     g = fresh(); for (let k = 0; k < 300; k++) g.step(1 / 60, "walk", { heavy: 1 }); let s = 0; while (!g.settled && s < 900) { g.step(1 / 60, "still", { heavy: 1 }); s++; }

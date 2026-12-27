@@ -5,8 +5,8 @@ public record DollModel(string Name, string File, Gait Gait)
 {
     public static readonly DollModel[] All =
     {
-        new("Kitty", "assets/Kitty.glb", new(0.17, 9, 0.11, 0.11, 0)),
-        new("Noir", "assets/Noir.glb", new(0.19, 7, 0.17, 0.085, 13)),
+        new("Kitty", "assets/Kitty.glb", new(0.17, 9, 0.11, 0.11, 0, 0.618, 0.138)),
+        new("Noir", "assets/Noir.glb", new(0.19, 7, 0.17, 0.085, 13, 0.744, 0.072)),
     };
 }
 
@@ -16,4 +16,6 @@ public record DollModel(string Name, string File, Gait Gait)
 /// <param name="Stand">Distance of each foot from the middle while standing.</param>
 /// <param name="Walk">The same while walking.</param>
 /// <param name="ArmDrop">Degrees the arms hang below the pose they were modelled in.</param>
-public record Gait(double Stride, double ToeUp, double Stand, double Walk, double ArmDrop);
+/// <param name="MouthY">Height of the mouth in the pose she was modelled in.</param>
+/// <param name="MouthZ">How far the mouth is in front of the middle.</param>
+public record Gait(double Stride, double ToeUp, double Stand, double Walk, double ArmDrop, double MouthY, double MouthZ);
