@@ -91,7 +91,7 @@ public sealed class FigurineTracker : IDisposable
         // The old place is kept as it is, not averaged, so a slow push adds up and is noticed.
         return Distance(old.Center, seen.Center) > noise || Math.Abs(old.Radius - seen.Radius) > noise
             ? seen
-            : new FigurineDetection(old.Center, old.Radius, seen.Score, old.PictureArea);
+            : old with { Score = seen.Score };
     }
 
     private static void SetCrop(Track track, Func<FigurineDetection, Mat> takePicture)

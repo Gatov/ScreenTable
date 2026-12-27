@@ -97,7 +97,7 @@ public class MiniatureDetectionTests
         using (var detector = new FigurineDetector
         {
             DiffThreshold = threshold, PixelsPerCell = 36, MinObjectCells = 1, ExpectedCount = 4,
-            LensDistortionK1 = 0.2, LensDistortionK2 = 0.01875, LensCenterXFrac = 0.51875, LensCenterYFrac = 0.5
+            Lens = new LensModel(0.2, 0.01875, 0.51875, 0.5)
         })
         {
             detector.Detect(frame, view, out var dets);
@@ -135,8 +135,7 @@ public class MiniatureDetectionTests
         {
             PixelsPerCell = 36, MinObjectCells = 0.8, DiffThreshold = 40, ScreenSize = new SizeF(5120, 2880),
             ExpectedCount = expectedCount,
-            LensDistortionK1 = 0.45784, LensDistortionK2 = -1.60531,
-            LensCenterXFrac = 0.51155, LensCenterYFrac = 0.49059
+            Lens = new LensModel(0.45784, -1.60531, 0.51155, 0.49059)
         };
         detector.Detect(frame, view, out var dets);
         return dets;
@@ -172,8 +171,7 @@ public class MiniatureDetectionTests
         {
             PixelsPerCell = 36, MinObjectCells = 0.8, DiffThreshold = 40, ScreenSize = new SizeF(5120, 2880),
             Grid = new GridLines(45.2f, -27.2f, 36, 36, 1.125f),
-            LensDistortionK1 = 0.45784, LensDistortionK2 = -1.60531,
-            LensCenterXFrac = 0.51155, LensCenterYFrac = 0.49059
+            Lens = new LensModel(0.45784, -1.60531, 0.51155, 0.49059)
         };
 
         detector.Detect(frame, view, out var dets);

@@ -32,6 +32,14 @@ public class CameraSettings
     public double LensCenterXFrac { get; set; } = 0.5;
     /// <summary>Principal point Y as a fraction of frame height (0..1). 0.5 = center. Set by calibration.</summary>
     public double LensCenterYFrac { get; set; } = 0.5;
+    /// <summary>The four lens settings above as one value.</summary>
+    [JsonIgnore]
+    public LensModel Lens
+    {
+        get => new(LensDistortionK1, LensDistortionK2, LensCenterXFrac, LensCenterYFrac);
+        set => (LensDistortionK1, LensDistortionK2, LensCenterXFrac, LensCenterYFrac) = value;
+    }
+
     /// <summary>Expected number of figurines on the table. The detector keeps only this many of
     /// the strongest detections; 0 means auto-guess the count. Filters fakes/flares per map.</summary>
     public int ExpectedFigurines { get; set; } = 0;

@@ -22,7 +22,7 @@ public sealed class CameraPreviewForm : Form
     private readonly System.Windows.Forms.Timer _uiTimer;
     private readonly Dictionary _dict = CvAruco.GetPredefinedDictionary(ArucoMarkers.DictName);
     private readonly DetectorParameters _params = ArucoMarkers.CreateDetectorParameters();
-    private volatile bool _saveRequested;
+    private bool _saveRequested;
     private const int DisplayMaxWidth = 1280;
     private const int CropTile = 160; // px per isolated-figurine thumbnail in the montage
 
@@ -76,75 +76,59 @@ public sealed class CameraPreviewForm : Form
     {
         if (!_service.TryGetLatestFrame(out var frame)) return;
 
-        Bitmap bitmap;
-        using (frame)
+        using var _ = frame;
+        // Diagnostic: save the RAW frame (pre-overlay) when requested, so the actual
+        // pixels the detector sees can be inspected.
+        if (_saveRequested)
         {
-            // Diagnostic: save the RAW frame (pre-overlay) when requested, so the actual
-            // pixels the detector sees can be inspected.
-            if (_saveRequested)
-            {
-                _saveRequested = false;
-                SaveDiagnostic(frame);
-            }
-
-            // Detection runs on the full-resolution frame (markers need the pixels).
-            CvAruco.DetectMarkers(frame, _dict, out var corners, out var ids, _params, out var rejected);
-            int found = ids?.Length ?? 0;
-            int rej = rejected?.Length ?? 0;
-            if (found > 0)
-                CvAruco.DrawDetectedMarkers(frame, corners, ids);
-
-            // Downscale for display only — a 4K Mat->Bitmap every tick is too heavy.
-            Mat display = frame;
-            Mat scaled = null;
-            if (frame.Width > DisplayMaxWidth)
-            {
-                int dh = frame.Height * DisplayMaxWidth / frame.Width;
-                scaled = new Mat();
-                Cv2.Resize(frame, scaled, new OpenCvSharp.Size(DisplayMaxWidth, dh), 0, 0, InterpolationFlags.Area);
-                display = scaled;
-            }
-
-            var color = found >= ArucoMarkers.MarkerCount ? Scalar.LightGreen : Scalar.Orange;
-            Cv2.PutText(display, $"markers: {found}/{ArucoMarkers.MarkerCount}  rejected: {rej}  {frame.Width}x{frame.Height}",
-                new OpenCvSharp.Point(12, 28), HersheyFonts.HersheySimplex, 0.7, color, 2);
-            Cv2.PutText(display, "click image to save a diagnostic frame",
-                new OpenCvSharp.Point(12, display.Height - 14), HersheyFonts.HersheySimplex, 0.5, Scalar.Gray, 1);
-
-            bitmap = BitmapConverter.ToBitmap(display);
-            scaled?.Dispose();
+            _saveRequested = false;
+            SaveDiagnostic(frame);
         }
 
         // When toggled on, replace the feed with a montage of the isolated figurine crops.
-        if (_showCrops.Checked && _service.TryGetLatestCrops(out var crops))
-        {
-            var montage = BuildCropMontage(crops);
-            foreach (var c in crops) c.Dispose();
-            if (montage != null) { bitmap.Dispose(); bitmap = montage; }
-        }
+        var crops = _showCrops.Checked ? _service.Store.SnapshotFrame().Crops : Array.Empty<Bitmap>();
+        var bitmap = crops.Length > 0 ? BuildCropMontage(crops) : DrawFeed(frame);
 
         var previous = _picture.Image;
         _picture.Image = bitmap;
         previous?.Dispose();
     }
 
-    /// <summary>Lays the circular-masked crops out in a single horizontal strip of fixed-size
-    /// tiles on a black canvas. Returns null when there is nothing to show.</summary>
-    private static Bitmap BuildCropMontage(Mat[] crops)
+    /// <summary>The frame with the detected markers, small enough to display. Draws on the frame.</summary>
+    private Bitmap DrawFeed(Mat frame)
     {
-        if (crops == null || crops.Length == 0) return null;
-        int n = crops.Length;
-        var canvas = new Bitmap(CropTile * n, CropTile);
-        using (var g = Graphics.FromImage(canvas))
+        // Detection runs on the full-resolution frame (markers need the pixels).
+        CvAruco.DetectMarkers(frame, _dict, out var corners, out var ids, _params, out var rejected);
+        if (ids.Length > 0) CvAruco.DrawDetectedMarkers(frame, corners, ids);
+
+        // Downscale for display only — a 4K Mat->Bitmap every tick is too heavy.
+        using var scaled = new Mat();
+        var display = frame;
+        if (frame.Width > DisplayMaxWidth)
         {
-            g.Clear(Color.Black);
-            for (int i = 0; i < n; i++)
-            {
-                if (crops[i].Empty()) continue;
-                using var thumb = BitmapConverter.ToBitmap(crops[i]);
-                g.DrawImage(thumb, new Rectangle(i * CropTile, 0, CropTile, CropTile));
-            }
+            Cv2.Resize(frame, scaled, new OpenCvSharp.Size(DisplayMaxWidth, frame.Height * DisplayMaxWidth / frame.Width),
+                0, 0, InterpolationFlags.Area);
+            display = scaled;
         }
+
+        var color = ids.Length >= ArucoMarkers.MarkerCount ? Scalar.LightGreen : Scalar.Orange;
+        Cv2.PutText(display, $"markers: {ids.Length}/{ArucoMarkers.MarkerCount}  rejected: {rejected.Length}  {frame.Width}x{frame.Height}",
+            new OpenCvSharp.Point(12, 28), HersheyFonts.HersheySimplex, 0.7, color, 2);
+        Cv2.PutText(display, "click image to save a diagnostic frame",
+            new OpenCvSharp.Point(12, display.Height - 14), HersheyFonts.HersheySimplex, 0.5, Scalar.Gray, 1);
+        return BitmapConverter.ToBitmap(display);
+    }
+
+    /// <summary>Lays the circular-masked crops out in a single horizontal strip of fixed-size
+    /// tiles on a black canvas. A crop can be null.</summary>
+    private static Bitmap BuildCropMontage(Bitmap[] crops)
+    {
+        var canvas = new Bitmap(CropTile * crops.Length, CropTile);
+        using var g = Graphics.FromImage(canvas);
+        g.Clear(Color.Black);
+        for (int i = 0; i < crops.Length; i++)
+            if (crops[i] != null)
+                g.DrawImage(crops[i], new Rectangle(i * CropTile, 0, CropTile, CropTile));
         return canvas;
     }
 

@@ -96,10 +96,10 @@ public class LensCalibratorTests
         var r = new LensCalibrator().Calibrate(detected, known, frame);
 
         Assert.That(r.Success, Is.True);
-        Assert.That(r.K1, Is.EqualTo(0.0).Within(0.01));
-        Assert.That(r.K2, Is.EqualTo(0.0).Within(0.02));
-        Assert.That(r.Cx, Is.EqualTo(0.5).Within(0.02));
-        Assert.That(r.Cy, Is.EqualTo(0.5).Within(0.02));
+        Assert.That(r.Lens.K1, Is.EqualTo(0.0).Within(0.01));
+        Assert.That(r.Lens.K2, Is.EqualTo(0.0).Within(0.02));
+        Assert.That(r.Lens.CenterXFrac, Is.EqualTo(0.5).Within(0.02));
+        Assert.That(r.Lens.CenterYFrac, Is.EqualTo(0.5).Within(0.02));
         Assert.That(r.RmsReprojPx, Is.LessThan(1.0));
     }
 
@@ -114,10 +114,10 @@ public class LensCalibratorTests
         var r = new LensCalibrator().Calibrate(detected, known, frame);
 
         Assert.That(r.Success, Is.True);
-        Assert.That(r.K1, Is.EqualTo(k1).Within(0.02), "recovers k1");
-        Assert.That(r.K2, Is.EqualTo(k2).Within(0.03), "recovers k2");
-        Assert.That(r.Cx, Is.EqualTo(cx).Within(0.03), "recovers off-center cx");
-        Assert.That(r.Cy, Is.EqualTo(cy).Within(0.03), "recovers off-center cy");
+        Assert.That(r.Lens.K1, Is.EqualTo(k1).Within(0.02), "recovers k1");
+        Assert.That(r.Lens.K2, Is.EqualTo(k2).Within(0.03), "recovers k2");
+        Assert.That(r.Lens.CenterXFrac, Is.EqualTo(cx).Within(0.03), "recovers off-center cx");
+        Assert.That(r.Lens.CenterYFrac, Is.EqualTo(cy).Within(0.03), "recovers off-center cy");
         Assert.That(r.RmsReprojPx, Is.LessThan(1.5));
     }
 
@@ -134,7 +134,7 @@ public class LensCalibratorTests
         var r = new LensCalibrator().Calibrate(detected, known, frame);
 
         Assert.That(r.Success, Is.True, r.Message);
-        Assert.That(r.K1, Is.EqualTo(k1).Within(0.05));
+        Assert.That(r.Lens.K1, Is.EqualTo(k1).Within(0.05));
         Assert.That(r.RmsReprojPx, Is.LessThan(0.3));
     }
 
@@ -209,9 +209,9 @@ public class LensCalibratorTests
         var r = new LensCalibrator().Calibrate(frame, known, rc);
 
         Assert.That(r.Success, Is.True, "perspective-warped board calibrates");
-        Assert.That(r.K1, Is.EqualTo(0.0).Within(0.03),
+        Assert.That(r.Lens.K1, Is.EqualTo(0.0).Within(0.03),
             "undistorted image under real perspective -> ~zero k1");
-        Assert.That(r.K2, Is.EqualTo(0.0).Within(0.05),
+        Assert.That(r.Lens.K2, Is.EqualTo(0.0).Within(0.05),
             "undistorted image under real perspective -> ~zero k2");
         Assert.That(r.RmsReprojPx, Is.LessThan(3.0));
     }

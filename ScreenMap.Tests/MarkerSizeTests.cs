@@ -89,7 +89,7 @@ public class MarkerSizeTests
         {
             DiffThreshold = threshold, MinObjectCells = 1, ExpectedCount = 1000, PixelsPerCell = 36,
             ScreenSize = new SizeF(5120, 2880),
-            LensDistortionK1 = 0.3238, LensDistortionK2 = -0.0134, LensCenterXFrac = 0.516, LensCenterYFrac = 0.4851,
+            Lens = new LensModel(0.3238, -0.0134, 0.516, 0.4851),
         };
         using (var black = Cv2.ImRead(Path.Combine(dir, "black-1.jpg")))
         using (var board = Cv2.ImRead(Path.Combine(dir, "board-1.jpg")))

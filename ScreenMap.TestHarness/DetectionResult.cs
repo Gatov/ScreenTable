@@ -1,7 +1,6 @@
 using System;
-using Newtonsoft.Json;
 
-namespace ScreenMap.Vision;
+namespace ScreenMap.TestHarness;
 
 /// <summary>
 /// Structured result of a single capture→detect cycle, designed to be consumed by
@@ -56,8 +55,6 @@ public class DetectionResult
 
     /// <summary>Random seed used for the map crop (for reproducibility).</summary>
     public int RandomSeed { get; set; }
-
-    public string ToJson() => JsonConvert.SerializeObject(this, Formatting.Indented);
 
     public class FigurineInfo
     {

@@ -162,7 +162,7 @@ public class FigurineDetectionTests
     }
 
     [Test]
-    public void ProduceCrops_IsolatesObject_AsCircularMaskedCrop()
+    public void TakePicture_IsolatesObject_AsCircularMaskedCrop()
     {
         using var view = RenderScene(960, 540);
         using var cameraBgra = BitmapConverter.ToMat(RenderScene(1280, 720));
@@ -171,15 +171,13 @@ public class FigurineDetectionTests
         var objCenter = new OpenCvSharp.Point(300, 360);
         Cv2.Circle(camera, objCenter, 26, new Scalar(0, 0, 0), -1);
 
-        using var detector = new FigurineDetector { MinBlobAreaPx = 200, ProduceCrops = true };
+        using var detector = new FigurineDetector { MinBlobAreaPx = 200 };
         var status = detector.Detect(camera, view, out var dets);
 
         Assert.That(status, Is.EqualTo(DetectStatus.Ok));
         Assert.That(dets.Length, Is.EqualTo(1));
-        var crops = detector.LastCrops;
-        Assert.That(crops.Length, Is.EqualTo(1), "one crop per detection");
 
-        var crop = crops[0];
+        using var crop = detector.TakePicture(dets[0]);
         Assert.That(crop.Empty(), Is.False, "crop must hold pixels");
         Assert.That(crop.Channels(), Is.EqualTo(4), "BGRA: alpha carries the circular mask");
         var d = dets[0];

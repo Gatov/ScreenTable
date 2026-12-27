@@ -161,7 +161,7 @@ public class GlareMapTests
         Cv2.Circle(frame, 250, 270, 24, new Scalar(130, 130, 130), -1); // weaker than the lamp
         using var view = TestSceneRenderer.RenderScene(View);
 
-        var result = new AutoTuner().TuneSensitivity(frame, view, 48, 0.5, 0.5, 0, 0, MeasureLamp());
+        var result = new AutoTuner().TuneSensitivity(frame, view, 48, LensModel.None, MeasureLamp());
 
         Assert.That(result.Success, Is.True, result.Message);
         using var detector = new FigurineDetector
@@ -186,7 +186,7 @@ public class GlareMapTests
         using var detector = new FigurineDetector
         {
             DiffThreshold = 30, PixelsPerCell = 36, MinObjectCells = 1, ExpectedCount = 100,
-            LensDistortionK1 = 0.2, LensDistortionK2 = 0.01875, LensCenterXFrac = 0.51875, LensCenterYFrac = 0.5
+            Lens = new LensModel(0.2, 0.01875, 0.51875, 0.5)
         };
         detector.Glare = detector.MeasureGlare(black, board, view.Size);
 
@@ -215,7 +215,7 @@ public class GlareMapTests
         using var detector = new FigurineDetector
         {
             DiffThreshold = threshold, PixelsPerCell = 36, MinObjectCells = 1, ExpectedCount = 100,
-            LensDistortionK1 = 0.3238, LensDistortionK2 = -0.0134, LensCenterXFrac = 0.516, LensCenterYFrac = 0.485
+            Lens = new LensModel(0.3238, -0.0134, 0.516, 0.485)
         };
         detector.Glare = detector.MeasureGlare(black, board, view.Size);
 

@@ -239,15 +239,16 @@ public class AutoTunerTests
         using var straightBgra = BitmapConverter.ToMat(cameraView);
         using var straight = straightBgra.CvtColor(ColorConversionCodes.BGRA2BGR);
         using var camera = Distort(straight, cx, cy, k1, k2);
-        using var straightened = new Mat();
-        FigurineDetector.Undistort(camera, straightened, cx, cy, k1, k2);
+        var lens = new LensModel(k1, k2, cx, cy);
+        using var scratch = new Mat();
+        var straightened = lens.Straighten(camera, scratch);
         var expected = new AutoTuner().TuneSensitivity(straightened, view, ppc, k1: 0);
         var k1Only = new AutoTuner().TuneSensitivity(camera, view, ppc, k1);
         Assert.That(expected.Success, Is.True, expected.Message);
         Assert.That(k1Only.TokenDiameterCells, Is.Not.EqualTo(expected.TokenDiameterCells),
             "the scene must be able to tell the two lens models apart");
 
-        var r = new AutoTuner().TuneSensitivity(camera, view, ppc, cx, cy, k1, k2);
+        var r = new AutoTuner().TuneSensitivity(camera, view, ppc, lens);
 
         Assert.That(r.TokenDiameterCells, Is.EqualTo(expected.TokenDiameterCells));
         Assert.That(r.DiffThreshold, Is.EqualTo(expected.DiffThreshold));
@@ -261,7 +262,7 @@ public class AutoTunerTests
         using (view)
         {
             // A mild lens correction must not break the marker/warp pipeline.
-            using var tuned = new FigurineDetector { DiffThreshold = 80, MinBlobAreaPx = 1500, LensDistortionK1 = 0.05 };
+            using var tuned = new FigurineDetector { DiffThreshold = 80, MinBlobAreaPx = 1500, Lens = new LensModel(0.05) };
             var status = tuned.Detect(frame, view, out var dets);
 
             Assert.That(status, Is.EqualTo(DetectStatus.Ok), "markers still found after undistortion");
@@ -281,10 +282,7 @@ public class AutoTunerTests
             {
                 DiffThreshold = 80,
                 MinBlobAreaPx = 1500,
-                LensDistortionK1 = 0.05,
-                LensDistortionK2 = 0.01,
-                LensCenterXFrac = 0.52,
-                LensCenterYFrac = 0.48
+                Lens = new LensModel(0.05, 0.01, 0.52, 0.48)
             };
             var status = tuned.Detect(frame, view, out var dets);
 

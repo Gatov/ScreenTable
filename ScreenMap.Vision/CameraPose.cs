@@ -18,9 +18,7 @@ public static class CameraPose
     public static Point2f PointBelowCamera(IReadOnlyDictionary<int, Point2f> reference,
         IReadOnlyDictionary<int, Point2f> filmed, int frameWidth, Point2d opticalCenter)
     {
-        using var h = Cv2.GetPerspectiveTransform(
-            new[] { reference[0], reference[1], reference[2], reference[3] },
-            new[] { filmed[0], filmed[1], filmed[2], filmed[3] });
+        using var h = Homography(reference, filmed);
 
         // The focal length is unknown. The right one makes the screen's axes perpendicular and equally
         // long. A camera looking straight down fits any value, but then the value does not matter.
@@ -71,6 +69,10 @@ public static class CameraPose
         return new Point2f((float)(outlineCenter.X + shift * dx - sideways * dy),
             (float)(outlineCenter.Y + shift * dy + sideways * dx));
     }
+
+    /// <summary>The perspective transform that moves the four markers from one place to another.</summary>
+    internal static Mat Homography(IReadOnlyDictionary<int, Point2f> from, IReadOnlyDictionary<int, Point2f> to) =>
+        Cv2.GetPerspectiveTransform(new[] { from[0], from[1], from[2], from[3] }, new[] { to[0], to[1], to[2], to[3] });
 
     private static Vec3d Axis(Mat h, int column, double focal, Point2d center)
     {
