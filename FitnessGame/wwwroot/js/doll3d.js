@@ -2,12 +2,33 @@
 // listed in MorphDrive.cs: whole-body composition plus one per region.
 // three.bundle.js is three.js 0.188.0 (core + GLTFLoader + OrbitControls) bundled with esbuild.
 import {
-    WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, GLTFLoader, OrbitControls
+    WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, GLTFLoader, OrbitControls,
+    Mesh, CircleGeometry, ShaderMaterial
 } from "./three.bundle.js";
+import { createMotion } from "./doll-motion.js";
 
 const VIEWS = { front: [0, 1], side: [1, 0], back: [0, -1] };
 
-export async function createRenderer(canvas, modelUrl) {
+/** A patch of ground: a soft shadow, and marks that pass under her feet while she walks. */
+function createFloor() {
+    const floor = new Mesh(new CircleGeometry(0.8, 48), new ShaderMaterial({
+        transparent: true, depthWrite: false,
+        uniforms: { travelled: { value: 0 }, walking: { value: 0 } },
+        vertexShader: "varying vec2 p; void main() { p = vec2(position.x, -position.y); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
+        fragmentShader: `varying vec2 p; uniform float travelled, walking;
+            void main() {
+                float r = length(p), fade = smoothstep(.8, .25, r), line = abs(fract((p.y + travelled) / .24) - .5) * 2.;
+                float mark = smoothstep(.86, .96, line) * walking * .35 * fade, shadow = .5 * exp(-r * r * 11.);
+                gl_FragColor = vec4(vec3(.62, .60, .78) * mark / max(mark + shadow, .001), mark + shadow);
+            }`
+    }));
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -0.952;
+    return floor;
+}
+
+// gait: see createMotion in doll-motion.js
+export async function createRenderer(canvas, modelUrl, gait) {
     const loader = new GLTFLoader();
     let body = (await loader.loadAsync(modelUrl)).scene;
 
@@ -19,7 +40,8 @@ export async function createRenderer(canvas, modelUrl) {
     scene.add(new HemisphereLight(0xffffff, 0x9a9aa8, 2.2));
     const key = new DirectionalLight(0xffffff, 1.6);
     key.position.set(1.5, 2, 3);
-    scene.add(key, body);
+    const floor = createFloor();
+    scene.add(key, body, floor);
 
     const meshesOf = root => {
         const found = [];
@@ -30,7 +52,7 @@ export async function createRenderer(canvas, modelUrl) {
         });
         return found;
     };
-    let meshes = meshesOf(body);
+    let meshes = meshesOf(body), motion = createMotion(body, gait);
     const free = () => {
         for (const m of meshes) {
             m.geometry.dispose();
@@ -58,36 +80,61 @@ export async function createRenderer(canvas, modelUrl) {
         draw();
     };
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let current = {}, frame = 0, disposed = false;
+    let current = {}, easing = null, mode = calm.matches ? "still" : "idle", bounce = 1;
+    let frame = 0, last = 0, disposed = false;
+
+    // One loop drives both the change of shape and the movement; it stops when nothing moves.
+    const tick = now => {
+        const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+        last = now;
+        if (easing) {
+            const t = Math.min(1, (now - easing.start) / easing.ms), k = Math.max(0, t * t * (3 - 2 * t));
+            for (const id in easing.to) current[id] = (easing.from[id] ?? 0) + (easing.to[id] - (easing.from[id] ?? 0)) * k;
+            if (t >= 1) easing = null;
+        }
+        motion.step(dt, mode, current, bounce);
+        floor.material.uniforms.travelled.value = motion.travelled;
+        floor.material.uniforms.walking.value = motion.walking;
+        apply(current);
+        frame = easing || mode !== "still" || !motion.settled ? requestAnimationFrame(tick) : 0;
+    };
+    const run = () => {
+        if (frame || disposed) return;
+        last = performance.now();
+        frame = requestAnimationFrame(tick);
+    };
 
     const api = {
         // influences: { shapeId: value }. With a duration the body eases there from its present shape.
         setMorphs(target, ms = 0) {
-            cancelAnimationFrame(frame);
             if (!ms || calm.matches) {
+                easing = null;
                 current = { ...target };
-                apply(current);
-                return;
-            }
-            const from = { ...current }, start = performance.now();
-            const tick = now => {
-                const t = Math.min(1, Math.max(0, (now - start) / ms)), k = t * t * (3 - 2 * t);
-                for (const id in target) current[id] = (from[id] ?? 0) + (target[id] - (from[id] ?? 0)) * k;
-                apply(current);
-                if (t < 1) frame = requestAnimationFrame(tick);
-            };
-            frame = requestAnimationFrame(tick);
+            } else easing = { from: { ...current }, to: target, start: performance.now(), ms };
+            run();
+        },
+        // "still", "idle" or "walk". Starts as "still" for people who asked their system for less motion.
+        motion: () => mode,
+        setMotion(name) {
+            mode = name;
+            run();
+        },
+        // How much of the soft-body movement shows: 0 none, 1 natural
+        setBounce(amount) {
+            bounce = amount;
+            run();
         },
         // Swaps the body and keeps the camera and the present shape. The old one stays until the new one is ready.
-        async setModel(url) {
+        async setModel(url, gait) {
             const next = (await loader.loadAsync(url)).scene;
             if (disposed) return;
             scene.remove(body);
             free();
             body = next;
             meshes = meshesOf(body);
+            motion = createMotion(body, gait);
             scene.add(body);
-            apply(current);
+            run();
         },
         setView(name) {
             const [x, z] = VIEWS[name];
@@ -101,9 +148,12 @@ export async function createRenderer(canvas, modelUrl) {
             cancelAnimationFrame(frame);
             controls.dispose();
             free();
+            floor.geometry.dispose();
+            floor.material.dispose();
             renderer.dispose();
         }
     };
+    run();
     api.setView("front");
     return api;
 }

@@ -1,11 +1,19 @@
 namespace FitnessGame.Models;
 
 /// <summary>A body the player can pick. Every file carries the blend shapes listed in <see cref="MorphDrive"/>.</summary>
-public record DollModel(string Name, string File)
+public record DollModel(string Name, string File, Gait Gait)
 {
     public static readonly DollModel[] All =
     {
-        new("Muse", "assets/Muse.glb"),
-        new("Elegance", "assets/Elegance.glb"),
+        new("Kitty", "assets/Kitty.glb", new(0.17, 9, 0.11, 0.11, 0)),
+        new("Noir", "assets/Noir.glb", new(0.19, 7, 0.17, 0.085, 13)),
     };
 }
+
+/// <summary>How a doll stands and walks, see wwwroot/js/doll-motion.js. Lengths in model units: she is 1.9 tall.</summary>
+/// <param name="Stride">How far each foot lands ahead of the body.</param>
+/// <param name="ToeUp">Degrees the toes are raised when the heel lands. Small in high heels.</param>
+/// <param name="Stand">Distance of each foot from the middle while standing.</param>
+/// <param name="Walk">The same while walking.</param>
+/// <param name="ArmDrop">Degrees the arms hang below the pose they were modelled in.</param>
+public record Gait(double Stride, double ToeUp, double Stand, double Walk, double ArmDrop);

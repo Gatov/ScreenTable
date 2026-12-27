@@ -1,4 +1,4 @@
-# Meshy OBJ -> GLB: bind texture (2048), decimate to 80k triangles. Usage: convert.py model.obj out.glb texture.png
+# Meshy OBJ -> GLB: scale to 1.9 units tall, bind texture (2048), decimate to 80k triangles. Usage: convert.py model.obj out.glb texture.png
 import bpy, sys, numpy as np, glob, os
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.wm.obj_import(filepath=sys.argv[1])
@@ -11,9 +11,12 @@ m=bpy.data.materials.new('Body'); m.use_nodes=True; nt=m.node_tree
 b=next(n for n in nt.nodes if n.type=='BSDF_PRINCIPLED'); t=nt.nodes.new('ShaderNodeTexImage'); t.image=img
 nt.links.new(t.outputs[0],b.inputs['Base Color']); b.inputs['Roughness'].default_value=.8; b.inputs['Metallic'].default_value=0
 o.data.materials.clear(); o.data.materials.append(m)
+z=[v.co.z for v in o.data.vertices]; k=1.9/(max(z)-min(z))
+if abs(k-1)>.1: o.scale=(k,)*3; bpy.ops.object.transform_apply(scale=True); print('SCALED by',round(k,3))
 tris=sum(len(p.vertices)-2 for p in o.data.polygons)
-dm=o.modifiers.new('D','DECIMATE'); dm.ratio=80000/tris; dm.use_symmetry=False
-bpy.ops.object.modifier_apply(modifier='D')
+if tris>80000:
+    dm=o.modifiers.new('D','DECIMATE'); dm.ratio=80000/tris; dm.use_symmetry=False
+    bpy.ops.object.modifier_apply(modifier='D')
 co=np.empty(len(o.data.vertices)*3); o.data.vertices.foreach_get('co',co); co=co.reshape(-1,3)
 print('BBOX',co.min(0),co.max(0),len(co)); np.save(sys.argv[2].replace('.glb','_co.npy'),co)
 # connected components

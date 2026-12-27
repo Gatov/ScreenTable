@@ -21,6 +21,14 @@
     }
 </div>
 
+<div style="display:flex; justify-content:center; gap:12px;">
+    @foreach (var m in new[] { "still", "idle", "walk" })
+    {
+        <button class="link-btn" disabled="@(_loading || m == _motion)" aria-pressed="@(m == _motion ? "true" : "false")"
+                style="@(m == _motion ? "color:var(--text); text-decoration:none;" : null)" @onclick="() => SetMotion(m)">@m</button>
+    }
+</div>
+
 @if (_error is not null)
 {
     <div class="warp-debug">@_error</div>
@@ -43,6 +51,13 @@
                 </label>
             </div>
         }
+        <div class="warp-row">
+            <span class="warp-label">bounce</span>
+            <label><span></span>
+                <input type="range" min="0" max="3" step="0.1" value="@F(_bounce)" @oninput="e => OnBounce(e.Value)" />
+                <span>@F(_bounce)</span>
+            </label>
+        </div>
         <button class="link-btn" @onclick="ResetDebug">Reset sliders</button>
     </div>
 }
@@ -60,6 +75,8 @@
     IJSObjectReference? _renderer;
     string? _error;
     bool _loading = true;
+    string _motion = "";
+    double _bounce = 1;
     readonly Dictionary<string, double> _debug = new();   // added on top of what the stats give
     Dictionary<string, double>? _shown;
 
@@ -69,7 +86,8 @@
         try
         {
             await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/doll3d.js");
-            _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, Model.File);
+            _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, Model.File, Model.Gait);
+            _motion = await _renderer.InvokeAsync<string>("motion");
             await Redraw(0);
         }
         catch (JSException ex)
@@ -88,7 +106,7 @@
         try
         {
             // The new body takes over the current shape, so it never shows up at rest first.
-            await _renderer.InvokeVoidAsync("setModel", model.File);
+            await _renderer.InvokeVoidAsync("setModel", model.File, model.Gait);
             await ModelChanged.InvokeAsync(model);
         }
         catch (JSException ex)
@@ -116,6 +134,20 @@
         if (_renderer is not null) await _renderer.InvokeVoidAsync("setView", view);
     }
 
+    async Task SetMotion(string motion)
+    {
+        if (_renderer is null) return;
+        _motion = motion;
+        await _renderer.InvokeVoidAsync("setMotion", motion);
+    }
+
+    async Task OnBounce(object? raw)
+    {
+        if (_renderer is null || !double.TryParse(raw?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return;
+        _bounce = v;
+        await _renderer.InvokeVoidAsync("setBounce", v);
+    }
+
     Task OnDebug(string key, object? raw)
     {
         if (!double.TryParse(raw?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return Task.CompletedTask;
@@ -123,10 +155,11 @@
         return Redraw(0);
     }
 
-    Task ResetDebug()
+    async Task ResetDebug()
     {
         _debug.Clear();
-        return Redraw(0);
+        await OnBounce("1");
+        await Redraw(0);
     }
 
     static string F(double v) => v.ToString("0.00", CultureInfo.InvariantCulture);

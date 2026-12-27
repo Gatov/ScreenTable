@@ -4,11 +4,13 @@ import bpy, sys, runpy, numpy as np
 from types import SimpleNamespace
 MODEL, BLEND, OUT = sys.argv[1:4]
 M = SimpleNamespace(**runpy.run_path(MODEL))
+axis=lambda z:[np.interp(z,[r[0] for r in M.AXIS],[r[i] for r in M.AXIS]) for i in range(1,5)]   # right x, y, left x, y
+ss=lambda t:(lambda t:t*t*(3-2*t))(np.clip(t,0,1))
 zref=lambda z:np.interp(z,*M.HEIGHTS)                  # height on the reference body, where the maps are defined
 bpy.ops.wm.open_mainfile(filepath=BLEND)
 arm=bpy.data.objects['Skeleton']; body=bpy.data.objects['Body']; me=body.data; n=len(me.vertices)
 def classify():
-    global n,co,X,Y,Z,hair,hand,green
+    global n,co,X,Y,Z,hair,hand,green,px,w,h
     n=len(me.vertices)
     co=np.empty(n*3); me.vertices.foreach_get('co',co); co=co.reshape(-1,3); X,Y,Z=co.T
     # ---- mean texture colour per vertex
@@ -19,7 +21,13 @@ def classify():
     c=px[np.clip((uv[:,1]*h).astype(int),0,h-1),np.clip((uv[:,0]*w).astype(int),0,w-1)]
     col=np.zeros((n,3)); cnt=np.zeros(n); np.add.at(col,lv,c); np.add.at(cnt,lv,1); col/=cnt[:,None]
     R,G,B=col.T; mx=col.max(1); mn=col.min(1); sat=(mx-mn)/np.maximum(mx,1e-6)
-    hair,hand,green=(np.array(a) for a in M.classify(X,Y,Z,R,G,B,mx,sat))   # green: the skirt or dress, whatever its colour
+    e=np.empty(len(me.edges)*2,int); me.edges.foreach_get('vertices',e); e=e.reshape(-1,2); lab=np.arange(n)
+    while True:
+        mn_=np.minimum(lab[e[:,0]],lab[e[:,1]]); new=lab.copy(); np.minimum.at(new,e[:,0],mn_); np.minimum.at(new,e[:,1],mn_); new=new[new]
+        if (new==lab).all(): break
+        lab=new
+    lo=np.full((n,3),9.); hi=-lo; np.minimum.at(lo,lab,co); np.maximum.at(hi,lab,co)       # bounds of the separate part each vertex belongs to
+    hair,hand,green=(np.array(a) for a in M.classify(X,Y,Z,R,G,B,mx,sat,lo[lab],hi[lab]))   # green: the skirt or dress, whatever its colour
     print('CLASSES hair',hair.sum(),'hand/forearm',hand.sum(),'green',green.sum())
     # fill specks: majority vote over neighbours
     e=np.empty(len(me.edges)*2,int); me.edges.foreach_get('vertices',e); e=e.reshape(-1,2)
@@ -37,14 +45,74 @@ for _ in range(4):
 print('REFINE triangles',t0,'->',len(bm.faces)); bm.to_mesh(me); bm.free(); me.update()
 classify()
 # ---- split the fused shell where different parts meet (hair/clothes, hand/skirt, left/right leg)
-def region(): return np.where(hair,1,np.where(hand,2,M.legs(X,Y,Z,green)))
+def region():
+    l=M.legs(X,Y,Z,green)
+    if M.LEGS_TOUCH:                                       # thighs press into each other: follow each surface in from its outer side
+        e=np.empty(len(me.edges)*2,int); me.edges.foreach_get('vertices',e); e=e.reshape(-1,2); e=e[(l[e]>0).all(1)]; e=np.r_[e,e[:,::-1]]
+        sure=np.abs(X)>.03; v=np.where(l==3,1.,np.where(l==4,-1.,0))*sure
+        for _ in range(60): q=np.bincount(e[:,0],v[e[:,1]],n)/np.maximum(np.bincount(e[:,0],minlength=n),1); v=np.where(sure,v,q)
+        l=np.where(l>0,np.where(v>0,3,4),0)
+    return np.where(hair,1,np.where(hand,2,l))
 sleeve=lambda z:M.SLEEVE_TOP is not None and z>M.SLEEVE_TOP-.012   # here arm region and upper arm are one piece of cloth
-r=region(); bm=bmesh.new(); bm.from_mesh(me); bm.faces.ensure_lookup_table(); fl=bm.faces.layers.int.new('reg')
+r=region(); bm=bmesh.new(); bm.from_mesh(me); fl=bm.faces.layers.int.new('reg')
+contact=bm.edges.layers.int.new('contact')            # borders where a hand or forearm was fused to the clothes
+bm.faces.ensure_lookup_table()
 for f in bm.faces: q=[r[v.index] for v in f.verts]; f[fl]=int(max(q,key=q.count))
 own=lambda e:{f[fl] for f in e.link_faces}
 cut=[e for e in bm.edges if len(own(e))>1 and not own(e)<={0,3} and not own(e)<={0,4}
-     and not (own(e)=={0,2} and sleeve(max(v.co.z for v in e.verts)) and abs(e.verts[0].co.x)>.19)]
+     and not (own(e)=={0,2} and sleeve(max(v.co.z for v in e.verts)) and abs(e.verts[0].co.x)>M.SLEEVE_X)]
+for e in cut: e[contact]=int(own(e)=={0,2})
 before=len(bm.verts); bmesh.ops.split_edges(bm,edges=cut); print('SPLIT edges',len(cut),'verts added',len(bm.verts)-before)
+def patch():
+    '''Close both sides of every hand contact, so an arm can leave the body without showing a hole.'''
+    uvl=bm.loops.layers.uv[0]; dl=bm.verts.layers.deform.verify(); after={}
+    for e in bm.edges:                                     # walk each border so that the new faces keep the winding of the old
+        if e[contact] and len(e.link_faces)==1: l=e.link_loops[0]; after.setdefault(l.link_loop_next.vert,[]).append(l.vert)
+    while after:
+        ring=[next(iter(after))]
+        while True:
+            nx=after.pop(ring[-1],[None])[0]
+            if nx is None or nx==ring[0]: break
+            ring.append(nx)
+        kinds={f[fl] for v in ring for e in v.link_edges if e[contact] and len(e.link_faces)==1 for f in e.link_faces}; N=len(ring)
+        if nx is None or N<12 or len(kinds)>1: continue  # slits where the sleeve runs on uncut
+        kind=kinds.pop(); K=max(2,round(N/24)); near=set(ring)
+        for _ in range(3): near|={e.other_vert(v) for v in near for e in v.link_edges}
+        far={f for v in near for f in v.link_faces if f[fl]==kind and not any(v in near for v in f.verts)}   # the texture right at the border bleeds
+        src=[(f.calc_center_median(),f) for f in (far or {f for v in ring for f in v.link_faces})]
+        outer=list({e.other_vert(v) for v in ring for e in v.link_edges}-set(ring)); mid=sum((v.co for v in ring),start=ring[0].co*0)/N
+        rows=[ring]+[[bm.verts.new(v.co.lerp(mid,k/K)) for v in ring] for k in range(1,K)]; tip=bm.verts.new(mid); faces=[]
+        for a,b in zip(rows,rows[1:]):
+            for q in range(N): r=(q+1)%N; faces+=[bm.faces.new((a[q],a[r],b[r])),bm.faces.new((a[q],b[r],b[q]))]
+        faces+=[bm.faces.new((rows[-1][q],rows[-1][(q+1)%N],tip)) for q in range(N)]
+        inner=[v for r in rows[1:] for v in r]+[tip]; use=inner+ring+outer; at={v:i for i,v in enumerate(use)}; m=len(inner); L=np.zeros((m+N,len(use)))
+        for v in use[:m+N]:
+            nb=[at[q] for q in (e.other_vert(v) for e in v.link_edges) if q in at]; L[at[v],at[v]]=1; L[at[v],nb]-=1/len(nb)
+        # clothes keep the curve of the hip (bilaplacian), the palm is just flat
+        pos=np.array([v.co[:] for v in use]); Q=L.T@L if kind==0 else L
+        x=np.linalg.solve(Q[:m,:m],-Q[:m,m:]@pos[m:])
+        w=np.zeros((N,len(body.vertex_groups)))
+        for q,v in enumerate(ring):
+            for g,t in v[dl].items(): w[q,g]=t
+        w=np.linalg.solve(L[:m,:m],-L[:m,m:m+N]@w)
+        for v,c,t in zip(inner,x,w):
+            v.co=c
+            for g in np.nonzero(t>1e-3)[0]: v[dl][int(g)]=float(t[g])
+        for f in faces:
+            c=f.calc_center_median(); s=min(src,key=lambda q:(q[0]-c).length_squared)[1]; f[fl]=kind; f.smooth=True; f.material_index=s.material_index
+            for l in f.loops: l[uvl].uv=s.loops[0][uvl].uv   # one texel per face: corners from different texture islands would smear
+        print('PATCH',('cloth','','arm')[kind],'rim',N,'rows',K)
+patch()
+if M.CLEAN:                                               # scraps of hand texture left on the clothes: give them the nearest clean texel
+    uvl=bm.loops.layers.uv[0]
+    def bright(f): return max(np.mean([px[min(int(l[uvl].uv.y*h),h-1),min(int(l[uvl].uv.x*w),w-1)] for l in f.loops],0))>.30
+    box=[(f,f.calc_center_median()) for f in bm.faces if f[fl]==0]; box=[(f,c) for f,c in box if M.CLEAN(c.x,c.y,c.z)]
+    lit=[bright(f) for f,c in box]; good=[(c,f) for (f,c),b in zip(box,lit) if not b]; gc=np.array([c[:] for c,f in good])
+    for (f,c),b in zip(box,lit):
+        if b:
+            s=good[int(np.argmin(((gc-np.array(c[:]))**2).sum(1)))][1]
+            for l in f.loops: l[uvl].uv=s.loops[0][uvl].uv
+    print('CLEANED faces',sum(lit))
 bm.verts.index_update(); vr=np.array([max((f[fl] for f in v.link_faces),default=0) for v in bm.verts]); bm.to_mesh(me); bm.free(); me.validate(); me.update()
 bpy.context.view_layer.objects.active=body
 if me.has_custom_normals: bpy.ops.mesh.customdata_custom_splitnormals_clear()
@@ -82,19 +150,35 @@ for i in np.where(lost)[0]:
 print('REASSIGNED',lost.sum())
 # light smoothing inside each region only, so the hand/skirt seam and hairline stay crisp
 e=np.empty(len(me.edges)*2,int); me.edges.foreach_get('vertices',e); e=e.reshape(-1,2)
-reg=np.where(hair,1,np.where(hand,2,0)); es=e[(reg[e[:,0]]==reg[e[:,1]])|(M.SLEEVE_TOP is not None and (Z[e].max(1)>(M.SLEEVE_TOP or 0)-.012))&(reg[e]!=1).all(1)&(np.abs(X[e[:,0]])>.19)]
+reg=np.where(hair,1,np.where(hand,2,0)); es=e[(reg[e[:,0]]==reg[e[:,1]])|(M.SLEEVE_TOP is not None and (Z[e].max(1)>(M.SLEEVE_TOP or 0)-.012))&(reg[e]!=1).all(1)&(np.abs(X[e[:,0]])>M.SLEEVE_X)]
 for _ in range(3):
     s=np.zeros_like(W); k=np.zeros(n)
     np.add.at(s,es[:,0],W[es[:,1]]); np.add.at(s,es[:,1],W[es[:,0]]); np.add.at(k,es[:,0],1); np.add.at(k,es[:,1],1)
     m=k>0; W[m]=.5*W[m]+.5*s[m]/k[m,None]
+if M.HEM_BLEND:                                           # dress and legs are one surface at the hem: let them share weights there
+    band=ss((Z-M.HEM_BLEND[0])/.05)*ss((M.HEM_BLEND[1]-Z)/.08)*(~hair&~hand); _,pw=np.unique(np.round(co,6),axis=0,return_inverse=True); pw=pw.ravel(); m_=pw.max()+1; pe=pw[e]; pc=np.bincount(pw,minlength=m_)[:,None]
+    V=np.zeros((m_,W.shape[1])); np.add.at(V,pw,W); V/=pc; b_=np.bincount(pw,band,m_)[:,None]/pc; k=np.maximum(np.bincount(pe.ravel(),minlength=m_),1)[:,None]
+    for _ in range(M.HEM_BLEND[2]):
+        t=np.zeros_like(V); np.add.at(t,pe[:,0],V[pe[:,1]]); np.add.at(t,pe[:,1],V[pe[:,0]]); V+=.8*b_*(t/k-V)
+    W=np.where(band[:,None]>0,V[pw],W)
+# ---- soft bones for the physics: they only ever shift, and take over part of the weight of what they sit in
+bx,by,bz=M.BUTT; vx,vy,vz=M.BELLY; w_=M.WIDE; lg=axis(np.interp(-.13,M.HEIGHTS[1],M.HEIGHTS[0])); tz=np.interp(-.13,M.HEIGHTS[1],M.HEIGHTS[0])
+SOFT={'Belly':('Spine',(vx,vy*.8,vz),(.095*w_,.07,.075),.85),
+      'LeftButt':('Hips',(.080*w_,by*.85,bz),(.070*w_,.070,.080),.85),'RightButt':('Hips',(-.080*w_,by*.85,bz),(.070*w_,.070,.080),.85),
+      'LeftThigh':('LeftUpperLeg',(lg[2]+.03,lg[3],tz),(.055*w_,.085,.075),.6),'RightThigh':('RightUpperLeg',(lg[0]-.03,lg[1],tz),(.055*w_,.085,.075),.6)}
+bpy.ops.object.mode_set(mode='OBJECT') if bpy.context.object and bpy.context.object.mode!='OBJECT' else None
+bpy.context.view_layer.objects.active=arm; bpy.ops.object.mode_set(mode='EDIT')
+for k,(par,c,r_,a_) in SOFT.items():
+    b=arm.data.edit_bones.new(k); b.head=c; b.tail=(c[0],c[1],c[2]+.03); b.parent=arm.data.edit_bones[par]; body.vertex_groups.new(name=k)
+bpy.ops.object.mode_set(mode='OBJECT'); bpy.context.view_layer.objects.active=body
+soft=np.stack([a_*np.exp(-.5*(((co-np.array(c))/r_)**2).sum(1)) for par,c,r_,a_ in SOFT.values()],1)*(~hair&~hand)[:,None]*(1-W[:,armb].sum(1))[:,None]
+soft[soft<.02]=0; soft/=np.maximum(soft.sum(1,keepdims=True)/.9,1); W=np.c_[W*(1-soft.sum(1,keepdims=True)),soft]; names+=list(SOFT); ix={k:i for i,k in enumerate(names)}
 o=np.argsort(-W,1); W[np.arange(n)[:,None],o[:,4:]]=0; W/=W.sum(1,keepdims=True)
 for g in body.vertex_groups: g.remove(range(n))
 for i,j in zip(*np.nonzero(W>1e-4)): body.vertex_groups[int(j)].add([int(i)],float(W[i,j]),'REPLACE')
 
 # ---- morph fields. Debug slider range: expand -0.10..0.10 == influence -1..1.
-ss=lambda t:(lambda t:t*t*(3-2*t))(np.clip(t,0,1))
 def band(z,lo,mid,hi): return np.where(z<mid,ss((z-lo)/(mid-lo)),ss((hi-z)/(hi-mid)))
-axis=lambda z:[np.interp(z,[r[0] for r in M.AXIS],[r[i] for r in M.AXIS]) for i in range(1,5)]   # right x, y, left x, y
 def from_axis(x,y,z):   # vector to a point from the segment joining both leg (or torso) centres
     rx,ry,lx,ly=axis(z); ex,ey=lx-rx,ly-ry; t=np.clip(((x-rx)*ex+(y-ry)*ey)/np.maximum(ex*ex+ey*ey,1e-9),0,1); return x-(rx+t*ex),y-(ry+t*ey)
 def field(p,g):
@@ -118,6 +202,10 @@ def field(p,g):
             q=np.exp(-.5*(((p-at(b['at'],sd))/b['size'])**2).sum(1)); d+=.35*q[:,None]*(p-at(b['grow'],sd))
     return d
 waist_y=axis(np.interp(.30,M.HEIGHTS[1],M.HEIGHTS[0]))[1]
+def follow(nm,sd):
+    '''Body vertices a hand moves with: its seam, or the side of the hip when the arm hangs free.'''
+    if len(sv): return sv[X[sv]*sd>0]
+    q=(np.abs(Z-bones[nm+'LowerArm'][1][2])<.03)&~hand&~hair; return np.where(q&(X*sd>.9*(X*sd)[q].max()))[0]
 GROUPS=['breast','waist','abs','hips','thighs','calves']
 A=W[:,armb].sum(1); A[hand]=1
 for _ in range(12):                                    # soft arm mask on the sleeves; hand and skirt stay hard
@@ -131,12 +219,12 @@ for g in GROUPS:
     f=field(co,g); d=f*(1-A)[:,None]
     if g!='breast':                                    # arms ride the hip: shoulder 0, elbow .4, wrist and hand 1
         for sd,nm in((1,'Left'),(-1,'Right')):
-            m=X*sd>0; mv=f[sv[X[sv]*sd>0]].mean(0)
+            m=X*sd>0; q_=follow(nm,sd); mv=f[q_].mean(0)
             (s0,e0),(e1,h1)=bones[nm+'UpperArm'],bones[nm+'LowerArm']
             up=np.clip((co-s0)@(e0-s0)/((e0-s0)@(e0-s0)),0,1); lo=np.clip((co-e1)@(h1-e1)/((h1-e1)@(h1-e1)),0,1)
-            lw=W[:,[ix[nm+'LowerArm'],ix[nm+'Hand']]].sum(1); lw[hand]=1
+            lw=W[:,[ix[nm+'LowerArm'],ix[nm+'Hand']]].sum(1);
             t=np.where(lw>.5,.4+.6*lo,.4*up)
-            near=np.min(np.linalg.norm(co[:,None]-co[sv[X[sv]*sd>0]][None],axis=2),1)
+            near=np.min(np.linalg.norm(co[:,None]-co[q_][None],axis=2),1) if len(sv) else 9
             k=np.exp(-(near/.030)**2)*hand*(1 if M.SLEEVE_TOP is None else ss((M.SLEEVE_TOP-Z)/.06))              # right at the seam follow the skirt exactly
             d+=(A*m)[:,None]*((1-k)[:,None]*t[:,None]*mv+k[:,None]*f)
     else: d*=(1-hair)[:,None]
@@ -174,6 +262,8 @@ for _ in range(10):
     s=np.zeros(n); k=np.zeros(n); np.add.at(s,e[:,0],legm[e[:,1]]); np.add.at(s,e[:,1],legm[e[:,0]]); np.add.at(k,e.ravel(),1); legm=np.where(Z<M.BARE_BELOW,1,.5*legm+.5*s/k)
 side=np.where(vr==3,1.,np.where(vr==4,-1.,np.sign(X)))
 sgn=(1-legm)*np.sign(X)*ss(np.abs(X)/.06)+legm*side
+if M.LEGS_TOUCH:                                           # ease into the crotch, where both legs are one surface
+    k=ss((M.BARE_BELOW-Z)/.12); soft_=np.sign(X)*ss(np.abs(X)/.06); sgn=np.where(vr>2,k*side+(1-k)*soft_,soft_)
 def shell(name):
     '''Unit push direction from the body axis times the map thickness.'''
     h=1-legm*np.interp(Z,M.PART,[1,0])                 # below the hem each leg is its own cylinder; the skirt never splits
@@ -181,12 +271,12 @@ def shell(name):
     vx=h*cx+(1-h)*(X-np.where(L_,lx,rx)); vy=h*cy+(1-h)*(Y-np.where(L_,ly,ry)); l=np.maximum(np.hypot(vx,vy),.05); ux,uy=vx/l,vy/l
     fr,sd,bk=prof(MAPS[name],C,.018); t=fr*np.maximum(-uy,0)**2+bk*np.maximum(uy,0)**2+sd*ux**2
     ox,oy=np.where(L_,rx-lx,lx-rx),np.where(L_,ry-ly,ly-ry); o=np.hypot(ox,oy); ox,oy=ox/o,oy/o   # towards the other leg
-    c=np.maximum(ux*ox+uy*oy,0)*M.INWARD*(1-h)               # thighs have little room to grow inward
+    c=np.maximum(ux*ox+uy*oy,0)*M.INWARD*(1 if M.LEGS_TOUCH else 1-h)               # thighs have little room to grow inward
     return np.stack([(ux-c*ox)*t,(uy-c*oy)*t,0*t],1)*TMAX
 gauss=lambda c,r:np.exp(-.5*(((co-c)/r)**2).sum(1))[:,None]
 STAGE=np.interp(C,[-.76,-.45,-.22,0,.32,.45,.60,.70],[.3,.33,.55,.62,.62,.42,.30,.25])[:,None]   # what fills first
 # slivers of shirt between the hair strands carry stray arm weight: no arm is that close to the spine or that far back
-room=ss((np.abs(X)-.09)/.07)*(1-ss((Y-.09)/.04)*(Z>.47)*(1-ss((np.abs(X)-.20)/.03)))
+room=ss((np.abs(X)-.09)/.07)*(1-ss((Y-.09)/.04)*(Z>M.STRANDS)*(1-ss((np.abs(X)-.20)/.03)))
 AS=A*np.where(hand,1,room)                             # softer arm mask: these maps move the shoulder itself
 for _ in range(30):
     s=np.zeros(n); k=np.zeros(n); np.add.at(s,e[:,0],AS[e[:,1]]); np.add.at(s,e[:,1],AS[e[:,0]]); np.add.at(k,e.ravel(),1)
@@ -195,29 +285,30 @@ def ride(f,arm,shoulder):
     '''Torso field f plus the arms: own thickness, and the elbow and hand carried along by the hip.'''
     d=f*(1-AS)[:,None]
     for sd,nm in((1,'Left'),(-1,'Right')):
-        m=X*sd>0; q=sv[X[sv]*sd>0]; mh=f[q].mean(0); ms=np.array([shoulder*sd,0,0])
+        m=X*sd>0; q=follow(nm,sd); mh=f[q].mean(0); ms=np.array([shoulder*sd,0,0])
         (s0,e0),(e1,h1)=bones[nm+'UpperArm'],bones[nm+'LowerArm']
         if M.ELBOW: me_=mh*[*M.ELBOW,0]
         else: w_=(np.abs(Z-e0[2])<.02)&m&lower; w_&=X*sd>.85*(X*sd)[w_].max(); me_=f[w_].mean(0)*[1,1,0]
         up=np.clip((co-s0)@(e0-s0)/((e0-s0)@(e0-s0)),0,1); lo=np.clip((co-e1)@(h1-e1)/((h1-e1)@(h1-e1)),0,1.6)
-        lw=W[:,[ix[nm+'LowerArm'],ix[nm+'Hand']]].sum(1); lw[hand]=1; fo=ss((lw-.3)/.4)
+        lw=W[:,[ix[nm+'LowerArm'],ix[nm+'Hand']]].sum(1); fo=ss((lw-.3)/.4)
         u=(1-fo)*up+fo*(1+lo)
         mv=np.where((u<1)[:,None],ms+(me_-ms)*np.clip(u,0,1)[:,None],me_+(mh-me_)*np.clip(u-1,0,1)[:,None])
         r=(1-fo)[:,None]*(co-(s0+up[:,None]*(e0-s0)))+fo[:,None]*(co-(e1+np.clip(lo,0,1)[:,None]*(h1-e1))); r/=np.maximum(np.linalg.norm(r,axis=1),.05)[:,None]
         r*=(1-.85*ss(.4-r[:,0]*sd/.6)*(1-ss((u-.5)/.4)))[:,None]   # no room to grow into the armpit
-        al,hang=prof(arm,u); t=al+hang*np.maximum(r@np.array([0,.6,-.8]),0)**2
-        near=np.min(np.linalg.norm(co[:,None]-co[q][None],axis=2),1); k=(np.exp(-(near/.030)**2)*hand*(1 if M.SLEEVE_TOP is None else ss((M.SLEEVE_TOP-Z)/.06)))[:,None]
+        al,hang=prof(arm,u); al,hang=((q*np.where(hand,np.interp(Z,*M.TUCK),1) for q in(al,hang)) if M.TUCK else (al,hang)); t=al+hang*np.maximum(r@np.array([0,.6,-.8]),0)**2
+        near=np.min(np.linalg.norm(co[:,None]-co[q][None],axis=2),1) if len(sv) else 9; k=(np.exp(-(near/.030)**2)*hand*(1 if M.SLEEVE_TOP is None else ss((M.SLEEVE_TOP-Z)/.06)))[:,None]
         d+=(AS*m)[:,None]*((1-k)*(mv+r*t[:,None]*TMAX)+k*f)
     return d
 def finish(d,f):
     d=d-f                                              # as above: f is smooth already
     for _ in range(4):
         s=np.zeros_like(d); k=np.zeros(n); np.add.at(s,e[:,0],d[e[:,1]]); np.add.at(s,e[:,1],d[e[:,0]]); np.add.at(k,e.ravel(),1); d=d+.5*edge(AS)*(s/k[:,None]-d)
-    d+=f; d[(C>.80)|(C<-.90)]*=[1,0,0]                       # shoes only step sideways, the skull stays
+    d+=f; d[C>.80]=0; d[C<-.90]*=[1,0,0]                       # shoes only step sideways, the skull stays
     return same(d)
 bust=field(co,'breast')
 q_=M.FACE; ck=q_['cheek']
 face=sum(gauss([q_['mid']+ck[0]*q,ck[1],ck[2]],[.026,.035,.026])*[.014*q,-.008,-.004] for q in(-1,1))+gauss(q_['chin'],[.045,.040,.020])*[0,-.007,-.015]
+face*=ss((.80-C)/.06)[:,None]                                                       # the eyes stay as they are
 step=np.interp(C,[-.95,-.34,.04],[1,1,0])*sgn*M.STANCE
 sag=-.012*gauss(M.BUTT,[.12*M.WIDE,.05,.07])-.016*gauss(M.BELLY,[.10*M.WIDE,.05,.07])   # butt and lower belly hang
 hem=.014*band(Z,*M.HEM)[:,None]                                                      # the skirt rides up
@@ -234,7 +325,7 @@ GROUPS+=['heavy1','heavy','lean','muscle']
 
 body.shape_key_add(name='Basis',from_mix=False)
 for g in GROUPS:
-    k=body.shape_key_add(name=g,from_mix=False); k.slider_min=-1; k.data.foreach_set('co',(co+D[g]).ravel())
+    k=body.shape_key_add(name=g,from_mix=False); k.slider_min=-1; k.value=0; k.data.foreach_set('co',(co+D[g]).ravel())
 me.calc_loop_triangles(); T=np.empty(len(me.loop_triangles)*3,int); me.loop_triangles.foreach_get('vertices',T)
 np.savez(OUT+'.npz',co=co,T=T.reshape(-1,3),W=W,names=names,hand=hand,hair=hair,green=green,seam=seam,weld=weld,vr=vr,heights=np.array(M.HEIGHTS),stride=M.STRIDE,bare=M.BARE_BELOW,arm=np.array([bones['LeftUpperArm'][0],bones['LeftUpperArm'][1],bones['LeftLowerArm'][1]]),**{'d_'+g:D[g] for g in GROUPS})
 bpy.ops.wm.save_as_mainfile(filepath=OUT+'.blend')

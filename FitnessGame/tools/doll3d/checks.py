@@ -19,9 +19,9 @@ for g in G:
         p=co+s*D[g]; m=torso&(abs(Z-at(c))<.012)&((X>0)|(g not in('calves','thighs')))
         ws.append((np.ptp(p[m,0]),np.ptp(p[m,1])))
     ws=np.array(ws)*1000; r=ws[:,1] if g in('breast','abs') else ws[:,0]
-    print(f"{g:8s} {d.max()*1000:7.0f} {100*out.max()/d.max() if len(out) else 0:8.1f} {d[Z>.68].max()*1000:6.2f} {d[Z<-.80].max()*1000:5.2f} | "+' '.join(f'{a:.0f}x{b:.0f}' for a,b in ws))
+    print(f"{g:8s} {d.max()*1000:7.0f} {100*out.max()/d.max() if len(out) else 0:8.1f} {d[C_>.68].max()*1000:6.2f} {d[C_<-.80].max()*1000:5.2f} | "+' '.join(f'{a:.0f}x{b:.0f}' for a,b in ws))
     df=np.diff(r); mono=(df>0).all()
-    ok(mono,f'{g}: size changes monotonically'); ok(d[Z>.68].max()<1e-4 and d[Z<-.80].max()<1e-4,f'{g}: head and feet do not move')
+    ok(mono,f'{g}: size changes monotonically'); ok(d[C_>.68].max()<1e-4 and d[C_<-.80].max()<1e-4,f'{g}: head and feet do not move')
     f=[flips(co+s*D[g]) for s in(-1,1)]; ok(max(f)<=len(T)//1000,f'{g}: flipped triangles {f} of {len(T)} (limit 0.1%)')
     _,cn=np.unique(weld,return_counts=True); sp=np.zeros((weld.max()+1,3)); np.add.at(sp,weld,D[g]); ok(np.abs(sp[weld]/cn[weld][:,None]-D[g]).max()<1e-6,f'{g}: split borders stay closed')
 # mirrored nearest-vertex symmetry
