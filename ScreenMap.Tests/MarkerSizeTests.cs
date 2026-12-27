@@ -1,13 +1,8 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
-using System.IO;
 using System.Linq;
-using System.Threading;
 using NUnit.Framework;
 using OpenCvSharp;
-using OpenCvSharp.Extensions;
-using ScreenMap.Logic;
 using ScreenMap.Logic.Messages;
 using ScreenMap.Vision;
 using Size = System.Drawing.Size;
@@ -25,9 +20,7 @@ public class MarkerSizeTests
     /// <summary>The 4K screen as a camera sees it, with a yellow mini at a place in view pixels.</summary>
     private static Mat FilmScreen(int x = 0, int y = 0, int radius = 18)
     {
-        using var scene = TestSceneRenderer.RenderScene(Screen);
-        using var bgra = BitmapConverter.ToMat(scene);
-        var frame = bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+        var frame = TestImages.FilmScene(Screen.Width, Screen.Height);
         if (x > 0) Cv2.Circle(frame, x * 4, y * 4, radius * 4, new Scalar(40, 200, 230), -1);
         Cv2.Resize(frame, frame, new OpenCvSharp.Size(2560, 1440), 0, 0, InterpolationFlags.Area);
         return frame;
@@ -81,24 +74,24 @@ public class MarkerSizeTests
     [TestCase(45)]
     public void RealTable_MinisBesideTheMarkersAreFound(int threshold)
     {
-        var dir = Path.Combine(TestContext.CurrentContext.TestDirectory, "SampleFrames", "LightMinis");
-        using var frame = Cv2.ImRead(Path.Combine(dir, "frame-3.jpg"));
-        using var before = Cv2.ImRead(Path.Combine(dir, "frame-2.jpg")); // all four markers are in sight
-        using var view = new Bitmap(Path.Combine(dir, "view-3.png"));
+        const string folder = "LightMinis";
+        using var frame = TestImages.LoadFrame(folder, "frame-3.jpg");
+        using var before = TestImages.LoadFrame(folder, "frame-2.jpg"); // all four markers are in sight
+        using var view = TestImages.LoadView(folder, "view-3.png");
         using var detector = new FigurineDetector
         {
             DiffThreshold = threshold, MinObjectCells = 1, ExpectedCount = 1000, PixelsPerCell = 36,
             ScreenSize = new SizeF(5120, 2880),
             Lens = new LensModel(0.3238, -0.0134, 0.516, 0.4851),
         };
-        using (var black = Cv2.ImRead(Path.Combine(dir, "black-1.jpg")))
-        using (var board = Cv2.ImRead(Path.Combine(dir, "board-1.jpg")))
+        using (var black = TestImages.LoadFrame(folder, "black-1.jpg"))
+        using (var board = TestImages.LoadFrame(folder, "board-1.jpg"))
             detector.Glare = detector.MeasureGlare(black, board, View);
         detector.Detect(before, view, out _);
 
         Assert.That(detector.Detect(frame, view, out var dets), Is.EqualTo(DetectStatus.Ok));
 
-        var found = string.Join(" ", dets.Select(d => $"({d.Center.X:F0},{d.Center.Y:F0})"));
+        var found = TestImages.Describe(dets);
         bool Near(int x, int y) => dets.Any(d => Math.Abs(d.Center.X - x) < 18 && Math.Abs(d.Center.Y - y) < 18);
         Assert.That(Near(157, 482), Is.True, $"brown mini, found {found}");
         Assert.That(Near(803, 473), Is.True, $"dark mini, found {found}");
@@ -144,29 +137,15 @@ public class MarkerSizeTests
             openCamera: _ => camera, getScreenSize: () => Screen);
         service.Apply(new CameraSettings { Enabled = true, IntervalSeconds = 0.5 });
 
-        var clock = Stopwatch.StartNew();
-        while (store.Snapshot().Length == 0 && clock.ElapsedMilliseconds < 4000) Thread.Sleep(20);
-
-        Assert.That(store.Snapshot().Length, Is.EqualTo(1));
+        Assert.That(() => store.Snapshot().Length, Is.EqualTo(1).After(4000, 20));
     }
 
     // The detector compares the two pictures, so the map must be visible in the same places.
     [Test]
     public void PlayerMapSnapshot_HasTheMarkersOfTheScreen()
     {
-        using var map = new PlayersMap();
-        using (var image = new Bitmap(1000, 1000))
-        using (var file = new MemoryStream())
-        {
-            using (var g = Graphics.FromImage(image)) g.Clear(Color.SeaGreen);
-            image.Save(file, System.Drawing.Imaging.ImageFormat.Png);
-            file.Position = 0;
-            map.Initialize(file, "map");
-        }
-        map.UpdateGrid(new GridDataMessage(0, 0, 20));
+        using var map = TestImages.RevealedPlayersMap(1000, 1000, Color.SeaGreen, new GridDataMessage(0, 0, 20));
         map.SetGridVisible(false);
-        map.CenterAt(new PointF(500, 500));
-        map.RevealAll();
         using var screen = new Bitmap(Screen.Width, Screen.Height);
         using (var g = Graphics.FromImage(screen)) map.OnPaint(g, Screen);
 
@@ -179,21 +158,5 @@ public class MarkerSizeTests
             bool inSnapshot = snapshot.GetPixel(x, 65).ToArgb() == Color.SeaGreen.ToArgb();
             Assert.That(inSnapshot, Is.EqualTo(onScreen), $"map visible at x = {x}");
         }
-    }
-
-    private sealed class StillCamera(Mat picture) : ICameraSource
-    {
-        private readonly Mat _buffer = new();
-        public bool IsOpen => true;
-
-        public bool TryGrab(out Mat frame)
-        {
-            picture.CopyTo(_buffer);
-            frame = _buffer;
-            return true;
-        }
-
-        public void SetExposureLock(bool locked) { }
-        public void Dispose() { }
     }
 }

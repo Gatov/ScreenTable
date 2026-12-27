@@ -1,9 +1,7 @@
 using System.Collections.Generic;
 using System.Drawing;
-using System.IO;
 using NUnit.Framework;
 using OpenCvSharp;
-using OpenCvSharp.Extensions;
 using ScreenMap.Vision;
 
 namespace ScreenMap.Tests;
@@ -88,19 +86,10 @@ public class AutoTunerTests
         Assert.That(r.Success, Is.False);
     }
 
-    private static (Mat frame, Bitmap view) LoadCapture(string stamp)
-    {
-        string dir = Path.Combine(TestContext.CurrentContext.TestDirectory,
-            "SampleFrames", "ScreenMapCaptures");
-        var frame = Cv2.ImRead(Path.Combine(dir, $"frame-{stamp}.png"), ImreadModes.Color);
-        var view = (Bitmap)Image.FromFile(Path.Combine(dir, $"view-{stamp}.png"));
-        return (frame, view);
-    }
-
     [Test]
     public void Tune_RealPair_OneToken_NoGrid_FindsSingleBlob()
     {
-        var (frame, view) = LoadCapture("20260531-185301");
+        var (frame, view) = TestImages.LoadCapture("20260531-185301");
         using (frame)
         using (view)
         {
@@ -125,7 +114,7 @@ public class AutoTunerTests
     [Test]
     public void Tune_RealPair_OneToken_Grid_SetsOneCell()
     {
-        var (frame, view) = LoadCapture("20260531-185301");
+        var (frame, view) = TestImages.LoadCapture("20260531-185301");
         using (frame)
         using (view)
         {
@@ -150,8 +139,7 @@ public class AutoTunerTests
         // Reference and camera show the same clean scene (markers, no object). Markers align, but
         // there is no token-sized blob anywhere -> the tuner reports there is nothing to tune.
         using var view = TestSceneRenderer.RenderScene(new System.Drawing.Size(960, 540));
-        using var cameraBgra = BitmapConverter.ToMat(TestSceneRenderer.RenderScene(new System.Drawing.Size(1280, 720)));
-        using var camera = cameraBgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+        using var camera = TestImages.FilmScene(1280, 720);
 
         var r = new AutoTuner().Tune(camera, view, pixelsPerCell: 40f);
 
@@ -162,7 +150,7 @@ public class AutoTunerTests
     [Test]
     public void TuneDistortion_RealPair_ReturnsK1InRange()
     {
-        var (frame, view) = LoadCapture("20260531-185301");
+        var (frame, view) = TestImages.LoadCapture("20260531-185301");
         using (frame)
         using (view)
         {
@@ -178,7 +166,7 @@ public class AutoTunerTests
     [Test]
     public void TuneSensitivity_RealPair_RespectsPassedK1()
     {
-        var (frame, view) = LoadCapture("20260531-185301");
+        var (frame, view) = TestImages.LoadCapture("20260531-185301");
         using (frame)
         using (view)
         {
@@ -195,7 +183,7 @@ public class AutoTunerTests
         }
     }
 
-    /// <summary>Bends a straight image the way a lens would, so Undistort with the same model
+    /// <summary>Bends a straight image the way a lens would, so <see cref="LensModel.Straighten"/> with the same model
     /// straightens it again.</summary>
     private static Mat Distort(Mat straight, double cxFrac, double cyFrac, double k1, double k2)
     {
@@ -236,8 +224,7 @@ public class AutoTunerTests
             g.FillEllipse(Brushes.White, 300, 330, 40, 40);
             g.DrawEllipse(pen, 300, 330, 40, 40);
         }
-        using var straightBgra = BitmapConverter.ToMat(cameraView);
-        using var straight = straightBgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+        using var straight = TestImages.ToBgr(cameraView);
         using var camera = Distort(straight, cx, cy, k1, k2);
         var lens = new LensModel(k1, k2, cx, cy);
         using var scratch = new Mat();
@@ -257,7 +244,7 @@ public class AutoTunerTests
     [Test]
     public void Detector_NonZeroK1_UndistortsAndStillDetects()
     {
-        var (frame, view) = LoadCapture("20260531-185301");
+        var (frame, view) = TestImages.LoadCapture("20260531-185301");
         using (frame)
         using (view)
         {
@@ -273,7 +260,7 @@ public class AutoTunerTests
     [Test]
     public void Detector_OffCenterK2_UndistortsAndStillDetects()
     {
-        var (frame, view) = LoadCapture("20260531-185301");
+        var (frame, view) = TestImages.LoadCapture("20260531-185301");
         using (frame)
         using (view)
         {
@@ -306,8 +293,7 @@ public class AutoTunerTests
             g.DrawEllipse(pen, 480 - r, 270 - r, r * 2, r * 2);
         }
 
-        using var cameraBgra = BitmapConverter.ToMat(cameraView);
-        using var camera = cameraBgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+        using var camera = TestImages.ToBgr(cameraView);
 
         // 1. Without Grid (Pixel Area mode)
         var rNoGrid = new AutoTuner().Tune(camera, view, pixelsPerCell: 0f);

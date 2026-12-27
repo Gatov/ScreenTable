@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -11,30 +10,13 @@ using ScreenMap.Logic;
 namespace ScreenMap.Tests;
 
 [TestFixture, Apartment(ApartmentState.STA)]
-public class MapSavingTests
+public class MapSavingTests : MapFileTests
 {
-    private string _dir;
     private string _mapFile;
-    private string JsonFile => Path.Combine(_dir, "map.json");
+    private string JsonFile => Path.Combine(Dir, "map.json");
 
     [SetUp]
-    public void SetUp()
-    {
-        _dir = Path.Combine(Path.GetTempPath(), "MapSavingTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-        _mapFile = CreateMap(_dir);
-    }
-
-    [TearDown]
-    public void TearDown() => Directory.Delete(_dir, true);
-
-    private static string CreateMap(string dir)
-    {
-        var file = Path.Combine(dir, "map.png");
-        using var bmp = new Bitmap(400, 400, PixelFormat.Format32bppArgb);
-        bmp.Save(file, ImageFormat.Png);
-        return file;
-    }
+    public void SetUp() => _mapFile = CreateMap();
 
     private static readonly TestCaseData[] Edits =
     {
@@ -118,13 +100,13 @@ public class MapSavingTests
         map.LoadMap(_mapFile);
         map.SaveMapInfo();
 
-        Assert.That(Directory.GetFiles(_dir).Select(Path.GetFileName), Is.EquivalentTo(new[] { "map.png", "map.json" }));
+        Assert.That(Directory.GetFiles(Dir).Select(Path.GetFileName), Is.EquivalentTo(new[] { "map.png", "map.json" }));
     }
 
     [Test]
     public void FailedLoad_KeepsTheCurrentMapSaveable()
     {
-        var notAnImage = Path.Combine(_dir, "notes.txt");
+        var notAnImage = Path.Combine(Dir, "notes.txt");
         File.WriteAllText(notAnImage, "not an image");
         using var map = new GmMap();
         map.LoadMap(_mapFile);
@@ -133,7 +115,7 @@ public class MapSavingTests
         Assert.That(() => map.LoadMap(notAnImage), Throws.InstanceOf<InvalidDataException>());
         map.SaveMapInfo();
 
-        Assert.That(File.Exists(Path.Combine(_dir, "notes.json")), Is.False);
+        Assert.That(File.Exists(Path.Combine(Dir, "notes.json")), Is.False);
         using var reopened = new GmMap();
         reopened.LoadMap(_mapFile);
         Assert.That(reopened.Info.History.Single().Type, Is.EqualTo(OperationType.RevealAll));
@@ -142,7 +124,7 @@ public class MapSavingTests
     [Test]
     public void Loaded_IsRaisedOnlyWhenAMapOpens()
     {
-        var notAnImage = Path.Combine(_dir, "notes.txt");
+        var notAnImage = Path.Combine(Dir, "notes.txt");
         File.WriteAllText(notAnImage, "not an image");
         using var map = new GmMap();
         int loaded = 0;
@@ -174,7 +156,7 @@ public class MapSavingTests
             map.SaveMapInfo();
         }
         var original = File.ReadAllText(JsonFile);
-        var copyDir = Directory.CreateDirectory(Path.Combine(_dir, "copy")).FullName;
+        var copyDir = Directory.CreateDirectory(Path.Combine(Dir, "copy")).FullName;
         File.Copy(_mapFile, Path.Combine(copyDir, "map.png"));
         File.Copy(JsonFile, Path.Combine(copyDir, "map.json"));
 

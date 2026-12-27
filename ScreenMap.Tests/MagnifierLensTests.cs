@@ -1,7 +1,6 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
@@ -13,31 +12,18 @@ using ScreenMap.Logic.Tools;
 namespace ScreenMap.Tests;
 
 [TestFixture, Apartment(ApartmentState.STA)]
-public class MagnifierLensTests
+public class MagnifierLensTests : MapFileTests
 {
     private const int Scale = 6;
     private const int Side = MagnifierLens.PixelsAcross * Scale;
     private static readonly Color MapColor = Color.FromArgb(255, 0, 0, 200);
     private static readonly Color LineColor = Color.FromArgb(255, 200, 0, 0);
 
-    private string _dir;
     private string _mapFile;
 
     [SetUp]
-    public void SetUp()
-    {
-        _dir = Path.Combine(Path.GetTempPath(), "MagnifierLensTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-        _mapFile = Path.Combine(_dir, "map.png");
-        using var bmp = new Bitmap(400, 400, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp))
-            g.Clear(MapColor);
-        bmp.SetPixel(100, 120, LineColor); // the only pixel that differs
-        bmp.Save(_mapFile, ImageFormat.Png);
-    }
-
-    [TearDown]
-    public void TearDown() => Directory.Delete(_dir, true);
+    public void SetUp() =>
+        _mapFile = CreateMap(MapColor, paint: bmp => bmp.SetPixel(100, 120, LineColor)); // the only pixel that differs
 
     [TestCase(100, 100, 120, 120, TestName = "Place_BelowAndRight")]
     [TestCase(450, 100, 330, 120, TestName = "Place_LeftAtTheRightEdge")]

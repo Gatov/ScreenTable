@@ -1,12 +1,10 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using NUnit.Framework;
 using OpenCvSharp;
-using OpenCvSharp.Extensions;
 using ScreenMap.Vision;
 using Size = System.Drawing.Size;
 
@@ -29,9 +27,7 @@ public class DetectionServiceTests
 
         public FakeCamera()
         {
-            using var scene = TestSceneRenderer.RenderScene(View);
-            using var bgra = BitmapConverter.ToMat(scene);
-            _empty = bgra.CvtColor(ColorConversionCodes.BGRA2BGR);
+            _empty = TestImages.FilmScene(View.Width, View.Height);
             _withMini = _empty.Clone();
             Cv2.Circle(_withMini, 480, 270, 24, new Scalar(40, 200, 230), -1);
         }
@@ -66,17 +62,6 @@ public class DetectionServiceTests
         return service;
     }
 
-    private static bool WaitFor(Func<bool> condition, int timeoutMs)
-    {
-        var clock = Stopwatch.StartNew();
-        while (clock.ElapsedMilliseconds < timeoutMs)
-        {
-            if (condition()) return true;
-            Thread.Sleep(20);
-        }
-        return condition();
-    }
-
     [Test]
     public void NewMini_IsConfirmedWithoutWaitingAWholeInterval()
     {
@@ -84,7 +69,7 @@ public class DetectionServiceTests
         using var store = new DetectionStore();
         using var service = Start(camera, store, new CameraSettings { Enabled = true, IntervalSeconds = 5 });
 
-        Assert.That(WaitFor(() => store.Snapshot().Length == 1, 3000), Is.True);
+        Assert.That(() => store.Snapshot().Length, Is.EqualTo(1).After(3000, 20));
         var (dets, crops) = store.SnapshotFrame();
         Assert.That(dets[0].Center.X, Is.EqualTo(480).Within(4));
         Assert.That(crops[0], Is.Not.Null, "its picture comes along");
@@ -97,11 +82,11 @@ public class DetectionServiceTests
         using var camera = new FakeCamera { MiniOnTable = true };
         using var store = new DetectionStore();
         using var service = Start(camera, store, new CameraSettings { Enabled = true, IntervalSeconds = 0.5 }, () => rect);
-        Assert.That(WaitFor(() => store.Snapshot().Length == 1, 3000), Is.True);
+        Assert.That(() => store.Snapshot().Length, Is.EqualTo(1).After(3000, 20));
 
         rect = new RectangleF(500, 0, 960, 540);
 
-        Assert.That(WaitFor(() => store.Snapshot().Any(d => Math.Abs(d.Center.X - 980) < 4), 3000), Is.True);
+        Assert.That(() => store.Snapshot().Any(d => Math.Abs(d.Center.X - 980) < 4), Is.True.After(3000, 20));
         Assert.That(store.Snapshot().Length, Is.EqualTo(1), "nothing is left at the old map position");
     }
 
@@ -114,7 +99,7 @@ public class DetectionServiceTests
         using var service = Start(camera, store,
             new CameraSettings { Enabled = true, IntervalSeconds = 0.5, LockExposure = true });
 
-        Assert.That(WaitFor(() => camera.ExposureLocked, 3000), Is.True);
+        Assert.That(() => camera.ExposureLocked, Is.True.After(3000, 20));
         Assert.That(clock.ElapsedMilliseconds, Is.GreaterThanOrEqualTo(600));
         Thread.Sleep(1200);
         Assert.That(camera.ExposureLocks, Is.EqualTo(1));
@@ -127,11 +112,11 @@ public class DetectionServiceTests
         using var store = new DetectionStore();
         var settings = new CameraSettings { Enabled = true, IntervalSeconds = 0.5, LockExposure = true };
         using var service = Start(camera, store, settings);
-        Assert.That(WaitFor(() => camera.ExposureLocked, 3000), Is.True);
+        Assert.That(() => camera.ExposureLocked, Is.True.After(3000, 20));
 
         settings.LockExposure = false;
 
-        Assert.That(WaitFor(() => !camera.ExposureLocked, 3000), Is.True);
+        Assert.That(() => !camera.ExposureLocked, Is.True.After(3000, 20));
     }
 
     [Test]

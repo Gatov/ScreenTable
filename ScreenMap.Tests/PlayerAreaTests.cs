@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Threading;
 using System.Windows.Forms;
@@ -12,29 +11,9 @@ namespace ScreenMap.Tests;
 
 /// <summary>The GM view must show exactly what the players can see.</summary>
 [TestFixture, Apartment(ApartmentState.STA)]
-public class PlayerAreaTests
+public class PlayerAreaTests : MapFileTests
 {
     private static readonly PointF ViewCenter = new(200, 200);
-    private string _dir;
-
-    [SetUp]
-    public void SetUp()
-    {
-        _dir = Path.Combine(Path.GetTempPath(), "PlayerAreaTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-    }
-
-    [TearDown]
-    public void TearDown() => Directory.Delete(_dir, true);
-
-    private string CreateMap(string name, int width = 400, int height = 400)
-    {
-        var file = Path.Combine(_dir, name + ".png");
-        using var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp)) g.Clear(Color.Blue);
-        bmp.Save(file, ImageFormat.Png);
-        return file;
-    }
 
     private static RectangleF WatchArea(MapTable table, Action action)
     {
@@ -49,7 +28,7 @@ public class PlayerAreaTests
     [Test]
     public void DraggedReveal_ShowsPlayersNothingOutsideTheBrush()
     {
-        using var table = new MapTable(CreateMap("map"));
+        using var table = new MapTable(CreateMap(Color.Blue));
         for (int x = 160; x <= 240; x += 5) // strokes overlap like they do while dragging
             table.Gm.RevealAt(new PointF(x, 200), 40, true);
 
@@ -64,7 +43,7 @@ public class PlayerAreaTests
     [Test]
     public void Hide_CoversTheRevealUnderIt()
     {
-        using var table = new MapTable(CreateMap("map"));
+        using var table = new MapTable(CreateMap(Color.Blue));
         table.Gm.RevealAt(ViewCenter, 60, true);
         table.Gm.RevealAt(ViewCenter, 60, false);
 
@@ -76,9 +55,9 @@ public class PlayerAreaTests
     [Test]
     public void NewMap_OpensInTheMiddle()
     {
-        using var table = new MapTable(CreateMap("first"));
+        using var table = new MapTable(CreateMap(Color.Blue, "first"));
 
-        var area = WatchArea(table, () => table.Gm.LoadMap(CreateMap("wide", 1000, 600)));
+        var area = WatchArea(table, () => table.Gm.LoadMap(CreateMap(Color.Blue, "wide", 1000, 600)));
 
         Assert.That((area.X + area.Width / 2, area.Y + area.Height / 2), Is.EqualTo((500f, 300f)));
     }
@@ -86,14 +65,14 @@ public class PlayerAreaTests
     [Test]
     public void SavedMap_OpensWhereThePlayersLeftIt()
     {
-        var file = CreateMap("map", 1000, 600);
+        var file = CreateMap(Color.Blue, width: 1000, height: 600);
         using (var table = new MapTable(file))
         {
             table.Gm.CenterAt(new PointF(700, 250));
             table.Gm.SaveMapInfo();
         }
 
-        using var reopened = new MapTable(CreateMap("other"));
+        using var reopened = new MapTable(CreateMap(Color.Blue, "other"));
         var area = WatchArea(reopened, () => reopened.Gm.LoadMap(file));
 
         Assert.That((area.X + area.Width / 2, area.Y + area.Height / 2), Is.EqualTo((700f, 250f)));
@@ -102,7 +81,7 @@ public class PlayerAreaTests
     [Test]
     public void SavedMap_OpensWithTheZoomThePlayersHad()
     {
-        var file = CreateMap("map");
+        var file = CreateMap(Color.Blue);
         RectangleF zoomed;
         using (var table = new MapTable(file))
         {
@@ -111,11 +90,11 @@ public class PlayerAreaTests
             table.Gm.SaveMapInfo();
         }
 
-        using var reopened = new MapTable(CreateMap("other"));
+        using var reopened = new MapTable(CreateMap(Color.Blue, "other"));
         var area = WatchArea(reopened, () => reopened.Gm.LoadMap(file));
         Assert.That(area, Is.EqualTo(zoomed));
 
-        area = WatchArea(reopened, () => reopened.Gm.LoadMap(CreateMap("third")));
+        area = WatchArea(reopened, () => reopened.Gm.LoadMap(CreateMap(Color.Blue, "third")));
         Assert.That(area.Width, Is.EqualTo(zoomed.Width * 1.5f).Within(0.01f), "a map without a zoom opens at 100%");
     }
 
@@ -123,9 +102,9 @@ public class PlayerAreaTests
     [TestCase("{\"FileName\":\"map.png\",\"Center\":\"100, 100\"}", Description = "saved by an older version")]
     public void MapFileWithoutAPlayerView_OpensInTheMiddleAtFullZoom(string json)
     {
-        var file = CreateMap("map");
-        File.WriteAllText(Path.Combine(_dir, "map.json"), json);
-        using var table = new MapTable(CreateMap("other", 1000, 600));
+        var file = CreateMap(Color.Blue);
+        File.WriteAllText(Path.Combine(Dir, "map.json"), json);
+        using var table = new MapTable(CreateMap(Color.Blue, "other", 1000, 600));
 
         var area = WatchArea(table, () => table.Gm.LoadMap(file));
 
@@ -135,7 +114,7 @@ public class PlayerAreaTests
     [Test]
     public void ResizingThePlayerWindow_UpdatesTheArea()
     {
-        using var table = new MapTable(CreateMap("map"));
+        using var table = new MapTable(CreateMap(Color.Blue));
 
         var area = WatchArea(table, () => table.PlayerView.ClientSize = new Size(1500, 750));
 
@@ -145,7 +124,7 @@ public class PlayerAreaTests
     [Test]
     public void ChangingTheGrid_UpdatesTheArea()
     {
-        using var table = new MapTable(CreateMap("map"));
+        using var table = new MapTable(CreateMap(Color.Blue));
 
         var area = WatchArea(table, () => table.Gm.SetGrid(0, 0, 96)); // cells twice as big
 

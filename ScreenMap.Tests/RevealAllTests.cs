@@ -1,6 +1,4 @@
-using System;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -10,28 +8,16 @@ using ScreenMap.Logic;
 namespace ScreenMap.Tests;
 
 [TestFixture, Apartment(ApartmentState.STA)]
-public class RevealAllTests
+public class RevealAllTests : MapFileTests
 {
     private static readonly Color MapColor = Color.FromArgb(255, 0, 0, 255);
     // PlayersMap starts centered here, so it is the middle of every snapshot.
     private static readonly PointF ViewCenter = new(200, 200);
 
-    private string _dir;
     private string _mapFile;
 
     [SetUp]
-    public void SetUp()
-    {
-        _dir = Path.Combine(Path.GetTempPath(), "RevealAllTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-        _mapFile = Path.Combine(_dir, "map.png");
-        using var bmp = new Bitmap(400, 400, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp)) g.Clear(MapColor);
-        bmp.Save(_mapFile, ImageFormat.Png);
-    }
-
-    [TearDown]
-    public void TearDown() => Directory.Delete(_dir, true);
+    public void SetUp() => _mapFile = CreateMap(MapColor);
 
     [Test]
     public void RevealAll_ShowsMapToPlayersWithNoFogTint()
@@ -101,7 +87,7 @@ public class RevealAllTests
     [Test]
     public void ExistingJsonWithBrushStrokes_KeepsItsFog()
     {
-        File.WriteAllText(Path.Combine(_dir, "map.json"),
+        File.WriteAllText(Path.Combine(Dir, "map.json"),
             "{\"FileName\":\"map.png\",\"CellSize\":48.0,\"History\":[" +
             "{\"X\":200.0,\"Y\":200.0,\"Type\":0,\"Value\":100}," +
             "{\"X\":300.0,\"Y\":300.0,\"Type\":0,\"Value\":60}," +

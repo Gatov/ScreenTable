@@ -1,7 +1,4 @@
-using System;
 using System.Drawing;
-using System.Drawing.Imaging;
-using System.IO;
 using System.Threading;
 using System.Windows.Forms;
 using NUnit.Framework;
@@ -12,9 +9,8 @@ using ScreenMap.Logic.Tools;
 namespace ScreenMap.Tests;
 
 [TestFixture, Apartment(ApartmentState.STA)]
-public class GridCalibrationTests
+public class GridCalibrationTests : MapFileTests
 {
-    private string _dir;
     private string _mapFile;
     private GmMap _map;
     private ToolCalibrate _tool;
@@ -22,22 +18,14 @@ public class GridCalibrationTests
     [SetUp]
     public void SetUp()
     {
-        _dir = Path.Combine(Path.GetTempPath(), "GridCalibrationTests_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_dir);
-        _mapFile = Path.Combine(_dir, "map.png");
-        using (var bmp = new Bitmap(400, 400, PixelFormat.Format32bppArgb))
-            bmp.Save(_mapFile, ImageFormat.Png);
+        _mapFile = CreateMap();
         _map = new GmMap();
         _map.LoadMap(_mapFile); // starts with 48 px cells
         _tool = new ToolCalibrate(_map);
     }
 
     [TearDown]
-    public void TearDown()
-    {
-        _map.Dispose();
-        Directory.Delete(_dir, true);
-    }
+    public void TearDown() => _map.Dispose();
 
     private void Drag(float x1, float y1, float x2, float y2)
     {

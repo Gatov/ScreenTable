@@ -24,16 +24,18 @@
 ### Physical Miniatures Integration (Computer Vision)
 ScreenMap includes an advanced feature to detect physical miniatures placed on the physical screen using an overhead camera.
 - **OpenCvSharp & ArUco**: Utilizes OpenCV for image processing. It detects ArUco markers (fiducials) to calibrate and align the camera feed with the digital map on the screen.
-- **`DetectionService.cs`**: Constantly compares (diffs) the warped camera feed against a "clean" render of the digital map (`RenderSnapshotBitmap(..., includeDetections: false)`). This allows the system to isolate and identify physical figurines placed on the screen.
+- **`DetectionService.cs`**: Constantly compares (diffs) the warped camera feed against a "clean" render of the digital map (`PlayersMap.RenderSnapshot(size, includeDetections: false)`). This allows the system to isolate and identify physical figurines placed on the screen.
 - **`FigurineDetector.cs`**: Finds the figurines in one frame. Each filmed pixel is compared with the map colors within a few pixels of it. Touching figurines are split using the grid scale, and `CameraPose.cs` moves each position from the middle of the picture to the base. If one or two markers are covered, the last alignment is reused as long as the camera has not moved.
 - **`FigurineTracker.cs`**: Follows figurines between frames, in screen coordinates. One must be seen twice before it is shown and may be missed twice before it is dropped. While anything is appearing or missing, detection runs every 0.5 s instead of the configured interval.
 - **`CameraPreviewForm.cs`**: Provides a live diagnostic preview of the camera feed and isolated figurine crops to assist the GM in aiming and configuring the camera.
 
 ### Remote Access & Web Server
-- **`ScreenMapWebServer.cs`**: A lightweight local HTTP server running on port `5001`. It serves a simple HTML page that auto-refreshes (`/image.png`) to provide a real-time view of the player map for remote users. It also serves isolated crops of the detected figurines (`/figurines.png`).
+- **`ScreenMapWebServer.cs`**: A lightweight local HTTP server running on port `5001`. It serves a simple HTML page that auto-refreshes (`/image.png`) to provide a real-time view of the player map for remote users.
 - **`CloudflareTunnel.cs`**: Integrates with `cloudflared.exe` to expose the local web server to the internet via Cloudflare Tunnels (`trycloudflare.com`), generating a secure shareable link for remote players with a single click in the GM interface.
 
 ## Key Directory Structure
-- `Logic/`: Contains the business logic (`GMMap.cs`, `PlayerController.cs`), web server, tunnel integration, and message definitions.
-- `Logic/Camera/`: Contains the OpenCV integration (`DetectionService.cs`, `FigurineDetector.cs`, `ArucoMarkers.cs`).
-- `Controls/` & `Forms/`: Custom map controls (`GMMapView.cs`, `PlayersMapView.cs`) and UI forms for the application.
+- `ScreenMap/Logic/`: Contains the business logic (`GMMap.cs`, `PlayerController.cs`), web server, tunnel integration, and message definitions.
+- `ScreenMap.Vision/`: Contains the OpenCV integration (`DetectionService.cs`, `FigurineDetector.cs`, `ArucoMarkers.cs`). The lens correction is in `LensModel.cs`; its values are fitted by `LensCalibrator.cs`.
+- `ScreenMap/Controls/` & `ScreenMap/Forms/`: Custom map controls (`GMMapView.cs`, `PlayersMapView.cs`) and UI forms for the application.
+- `ScreenMap.TestHarness/`: Tries detection on a real screen and camera, or on saved frames (see `test_harness_agent_instructions.md`).
+- `ScreenMap.Tests/`: Automated tests. `SampleFrames/` holds photos of real tables.

@@ -20,14 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Remove="SampleFrames\**\*.png;SampleFrames\**\*.jpg" />
-    <Content Include="SampleFrames\**\*.png;SampleFrames\**\*.jpg">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-  </ItemGroup>
-
-  <ItemGroup>
-    <Folder Include="SampleFrames\WithObjects\" />
+    <None Update="SampleFrames\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
