@@ -17,3 +17,6 @@ bld/
 # Personal settings
 *.user
 .claude/settings.local.json
+
+# Throwaway scripts
+/scratch/
