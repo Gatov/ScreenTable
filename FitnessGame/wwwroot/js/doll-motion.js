@@ -150,13 +150,14 @@ export function createMotion(root, gait) {
     }
 
     /** The more she drank, the sooner the next: every 16 seconds or so when tipsy, every 3 when drunk, sometimes two in a row. */
-    function hic(dt) {
+    function hic(dt, body) {
         hiccup += dt;
         if (dizzy < 0.08) { quiet = 4; return; }
         quiet -= dt * mix(1, 5.3, smooth(dizzy));
         if (quiet > 0) return;
         hiccup = 0; hiccups++;
-        quiet = chance() < 0.2 ? 0.55 * mix(1, 5.3, smooth(dizzy)) : 16 * mix(0.6, 1.6, chance());
+        land(0, body, 1.5 * (0.65 + 0.35 * dizzy));   // everything soft shakes after it
+        quiet = chance() < 0.2 ? 0.75 * mix(1, 5.3, smooth(dizzy)) : 16 * mix(0.6, 1.6, chance());
     }
 
     /** Turns of thigh and knee that put the ankle on target. open: degrees the knee points to her left. */
@@ -216,7 +217,7 @@ export function createMotion(root, gait) {
         // Drunk: she sways over her feet like a pole, the upper body and then the head come after, and the head sinks until it jerks up
         const t = dizzy, loose = t * Math.max(w, 1 - k), reel = t + 1.1 * loose, swayX = drift(0.19), swayZ = drift(0.15, 2);
         const lateX = drift(0.19, -0.7), lateZ = drift(0.15, 1.4), nap = (time / 4.7 + 0.2 * drift(0.05)) % 1;
-        const jerk = t > 0 ? (hiccup < 0.08 ? hiccup / 0.08 : Math.exp((0.08 - hiccup) / 0.12)) * (0.65 + 0.35 * t) : 0;   // chest and shoulders jump, the head is thrown back
+        const jerk = t > 0 ? smooth(hiccup / 0.1) * (1 - smooth((hiccup - 0.16) / 0.42)) * (0.65 + 0.35 * t) : 0;   // chest and shoulders jump, the head is thrown back
         const sink = t * (1.5 - 1.1 * k) * smooth(nap / 0.8) * (1 - smooth((nap - 0.86) / 0.14));
         // Standing: breath, slow shifts of weight, a wandering look
         const breath = Math.sin(TAU * 0.24 * time) * life * (1 - 0.5 * w);
@@ -326,7 +327,7 @@ export function createMotion(root, gait) {
         }
     }
 
-    /** The jolt of a foot landing, strongest on its own side. */
+    /** The jolt of a foot landing, strongest on its own side, or of the whole body when sx is 0. */
     function land(sx, body, strength = smooth(walk)) {
         for (const name in springs) {
             const own = name.startsWith("Left") ? 1 : name.startsWith("Right") ? -1 : 0;
@@ -428,7 +429,7 @@ export function createMotion(root, gait) {
                 travelled += pace * dt * smooth(walk) * 2 * gait.stride * mix(1, move.stride, smooth(play)) / (STANCE * cycle);
             } else phase = 0;
             stagger(dt);
-            hic(dt);
+            hic(dt, body);
             pose(body, limits);
             const ends = ["Head", "LeftHand", "RightHand", "LeftToes", "RightToes", "Hips"].map(n => P[n]), follow = 1 - Math.exp(-dt / 0.5);
             for (const k of ["x", "z"]) {

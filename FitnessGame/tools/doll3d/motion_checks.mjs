@@ -152,6 +152,21 @@ for (const { name, file, gait } of MODELS) {
     }
     const hics = [0, 0.3, 0.6, 1].map(drunk => { g = fresh(); for (let k = 0; k < 30 * 180; k++) g.step(1 / 30, "idle", {}, 1, null, drunk); return g.hiccups; });
     ok(hics[0] === 0 && hics[1] > 4 && hics[2] > 1.3 * hics[1] && hics[3] > 1.3 * hics[2], `${name}: hiccups in 3 minutes, sober to drunk: ${hics.join(", ")}`);
+    // A hiccup is long enough to see, and everything soft shakes after it, the more the softer
+    const shaken = inf => {
+        g = fresh(); const calm = {}, mx = {}; let count = 0, since = 9, lift = 0, long = 0, runs = 0;
+        for (let k = 0; k < 60 * 45; k++) {
+            g.step(1 / 60, "idle", inf, 1, null, 0.4);
+            since = g.hiccups > count ? 0 : since + 1 / 60; if (g.hiccups > count) { count = g.hiccups; runs++; }
+            const up = g.world.D.UpperChest.angleTo(g.world.D.Chest) * 180 / Math.PI;
+            if (since < 1) { lift = Math.max(lift, up); long += up > 3 ? 1 / 60 : 0; }
+            for (const p of PARTS) { const i = m.bones.findIndex(x => x.name === BONE[p]), d = m.bones[i].position.distanceTo(restPos[i][0]) * 1000, o = since < 1 ? mx : since > 2 && count ? calm : {}; o[p] = Math.max(o[p] ?? 0, d); }
+        }
+        return { mx, calm, lift, long: long / runs };
+    };
+    const [firm, soft] = [LEAN, HEAVY].map(shaken), mm = o => PARTS.map(p => `${p} ${o[p].toFixed(1)}`).join(", ");
+    ok(soft.long > 0.22 && soft.long < 0.6, `${name}: a hiccup lifts the chest ${soft.lift.toFixed(0)} degrees for ${soft.long.toFixed(2)} s`);
+    ok(PARTS.every(p => soft.mx[p] > soft.calm[p] + 1 && soft.mx[p] > 4 && soft.mx[p] > 1.5 * firm.mx[p]), `${name}: a hiccup shakes a heavy body, mm: ${mm(soft.mx)}; lean: ${mm(firm.mx)}; between hiccups: ${mm(soft.calm)}`);
     // Held things are fixed to the hand: they turn with it, and the wrist never turns further than a wrist can
     const watch = (act, inf, see) => {
         g = fresh(); let wrist = 0; const seen = [], { period } = MOVES[act.move];
