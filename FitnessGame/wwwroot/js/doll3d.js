@@ -3,10 +3,11 @@
 // three.bundle.js is three.js 0.188.0 (core + GLTFLoader + OrbitControls) bundled with esbuild.
 import {
     WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, GLTFLoader, OrbitControls,
-    Mesh, CircleGeometry, ShaderMaterial, Group, CylinderGeometry, MeshStandardMaterial, Sprite, SpriteMaterial, CanvasTexture, SRGBColorSpace
+    Mesh, CircleGeometry, ShaderMaterial, Group, CylinderGeometry, MeshStandardMaterial, CanvasTexture, SRGBColorSpace, Quaternion, Vector3
 } from "./three.bundle.js";
 import { createMotion } from "./doll-motion.js";
 
+const DOUBLE_SIDE = 2;   // three.js constant, not in the bundle
 const VIEWS = { front: [0, 1], side: [1, 0], back: [0, -1] };
 
 /** A patch of ground: a soft shadow, and marks that pass under her feet while she walks. */
@@ -28,7 +29,7 @@ function createFloor() {
 }
 
 /** Dumbbells and food. show() puts them where the hands are. */
-function createProps() {
+export function createProps() {
     const props = new Group(), metal = new MeshStandardMaterial({ color: 0x8a8f9c, roughness: 0.5 }), rubber = new MeshStandardMaterial({ color: 0xff4d7e, roughness: 0.7 });
     const bar = new CylinderGeometry(0.009, 0.009, 0.13, 12), end = new CylinderGeometry(0.032, 0.032, 0.036, 20);
     const bells = [0, 1].map(() => {
@@ -41,41 +42,79 @@ function createProps() {
         }
         return bell;
     });
+    // Food is its emoji cut out of a thick board: many thin copies behind each other, so it can turn with the hand
     const picture = document.createElement("canvas"), pen = picture.getContext("2d");
     picture.width = picture.height = 128;
-    const texture = new CanvasTexture(picture);
+    const texture = new CanvasTexture(picture), LAYERS = 14, THICK = 0.026;
     texture.colorSpace = SRGBColorSpace;
-    const food = new Sprite(new SpriteMaterial({ map: texture, alphaTest: 0.05 }));
-    props.add(...bells, food);
+    const disc = new CircleGeometry(0.095, 40);
+    // The light must not turn the picture dark when she tilts it
+    const face = new MeshStandardMaterial({ map: texture, emissiveMap: texture, emissive: 0xffffff, emissiveIntensity: 0.55, color: 0x777777, roughness: 1, alphaTest: 0.5, side: DOUBLE_SIDE });
+    const edge = face.clone();
+    edge.emissiveIntensity = 0.3;
+    const food = new Group();
+    for (let i = 0; i < LAYERS; i++) {
+        const layer = new Mesh(disc, i === 0 || i === LAYERS - 1 ? face : edge);
+        layer.position.z = (i / (LAYERS - 1) - 0.5) * THICK;
+        food.add(layer);
+    }
+    const spoon = new Group(), scoop = new Mesh(end, metal), handle = new Mesh(bar, metal);
+    // It lies from the fist to the tip that goes to the mouth, which is at 0 here
+    handle.rotation.x = Math.PI / 2;
+    handle.scale.set(0.45, 1, 0.45);
+    handle.position.z = -0.075;
+    scoop.scale.set(0.5, 0.15, 0.75);
+    spoon.add(handle, scoop);
+    props.add(...bells, food, spoon);
     let drawn = null;
+    const BITES = [[44, 14, 21], [82, 16, 22]];   // x, y, radius in the picture
+    const draw = (emoji, bites) => {
+        pen.globalCompositeOperation = "source-over";
+        pen.clearRect(0, 0, 128, 128);
+        pen.font = '88px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+        pen.textAlign = "center";
+        pen.textBaseline = "alphabetic";
+        // Fonts disagree about where an emoji sits, so go by what will be painted
+        const { actualBoundingBoxAscent: up, actualBoundingBoxDescent: down, actualBoundingBoxLeft: left, actualBoundingBoxRight: right } = pen.measureText(emoji);
+        pen.fillText(emoji, 64 + (left - right) / 2, 64 + (up - down) / 2);
+        pen.globalCompositeOperation = "destination-out";
+        for (const [x, y, r] of BITES.slice(0, bites))
+            for (const [dx, dy] of [[-0.62, 0], [0, 0.35], [0.62, 0]]) {   // teeth
+                pen.beginPath();
+                pen.arc(x + dx * r, y + dy * r, r * 0.72, 0, Math.PI * 2);
+                pen.fill();
+            }
+        texture.needsUpdate = true;
+    };
     return {
         props,
+        /** held: see createMotion in doll-motion.js */
         show(held) {
-            bells.forEach((bell, i) => {
-                bell.visible = held?.kind === "weights";
-                if (!bell.visible) return;
-                bell.position.copy(held.hands[i].p);
-                bell.quaternion.copy(held.hands[i].q);
-                bell.scale.setScalar(Math.max(0.001, held.shown));
-            });
-            food.visible = held?.kind === "food" && held.left > 0;
-            if (!food.visible) return;
-            const { emoji, drink } = held.act;
-            if (emoji !== drawn) {
-                pen.clearRect(0, 0, 128, 128);
-                pen.font = '96px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
-                pen.textAlign = "center";
-                pen.textBaseline = "middle";
-                pen.fillText(emoji, 64, 70);
-                texture.needsUpdate = true;
-                drawn = emoji;
+            const find = what => held?.things.filter(t => t.what === what) ?? [];
+            const put = (o, thing, size) => {
+                o.visible = !!thing && size > 0;
+                if (!o.visible) return;
+                o.position.copy(thing.p);
+                o.quaternion.copy(thing.q);
+                o.scale.setScalar(Math.max(0.001, size));
+            };
+            const weights = find("weights"), meal = held?.things.find(t => ["bite", "drink", "bowl"].includes(t.what)), tool = find("spoon")[0];
+            bells.forEach((bell, i) => put(bell, weights[i], held?.shown));
+            put(food, meal, held && held.bites < 3 ? held.shown * held.left : 0);
+            put(spoon, tool, held?.shown);
+            if (tool) {
+                spoon.position.copy(tool.tip);
+                spoon.quaternion.copy(new Quaternion().setFromUnitVectors(new Vector3(0, 0, 1), tool.tip.clone().sub(tool.p).normalize()));
             }
-            food.position.copy(held.hands[0].p);
-            food.scale.setScalar(0.19 * held.shown * held.left);
-            food.material.rotation = drink ? -0.6 * held.bite : 0;
+            if (!food.visible) return;
+            const { emoji } = held.act, wanted = emoji + held.bites;
+            if (wanted !== drawn) {
+                draw(emoji, held.bites);
+                drawn = wanted;
+            }
         },
         dispose() {
-            for (const o of [bar, end, metal, rubber, texture, food.material]) o.dispose();
+            for (const o of [bar, end, disc, metal, rubber, texture, face, edge]) o.dispose();
         }
     };
 }
@@ -83,7 +122,12 @@ function createProps() {
 // gait: see createMotion in doll-motion.js
 export async function createRenderer(canvas, modelUrl, gait) {
     const loader = new GLTFLoader();
-    let body = (await loader.loadAsync(modelUrl)).scene;
+    const load = async url => {
+        const file = await fetch(url, { cache: "no-cache" });   // asks whether the kept copy is still the current one
+        if (!file.ok) throw new Error(`${url}: ${file.status}`);
+        return (await loader.parseAsync(await file.arrayBuffer(), "")).scene;
+    };
+    let body = await load(modelUrl);
 
     const renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -156,7 +200,12 @@ export async function createRenderer(canvas, modelUrl, gait) {
         }
         motion.step(dt, mode, current, bounce, act);
         stage.rotation.y = motion.facing * Math.PI / 180;
-        stage.position.x = motion.shift;
+        const [x, z] = motion.place;
+        stage.position.set(x, 0, z);
+        if (camera.zoom !== motion.zoom) {
+            camera.zoom = motion.zoom;
+            camera.updateProjectionMatrix();
+        }
         hands.show(motion.held);
         floor.material.uniforms.travelled.value = motion.travelled;
         floor.material.uniforms.walking.value = motion.walking;
@@ -185,7 +234,7 @@ export async function createRenderer(canvas, modelUrl, gait) {
             mode = name;
             run();
         },
-        // { move, emoji, drink }, see doll-moves.js. An unknown move is resting.
+        // { move, emoji, drink, bowl }, see doll-moves.js. An unknown move is resting.
         setAct(next) {
             act = next;
             run();
@@ -197,7 +246,7 @@ export async function createRenderer(canvas, modelUrl, gait) {
         },
         // Swaps the body and keeps the camera and the present shape. The old one stays until the new one is ready.
         async setModel(url, gait) {
-            const next = (await loader.loadAsync(url)).scene;
+            const next = await load(url);
             if (disposed) return;
             stage.remove(body);
             free();

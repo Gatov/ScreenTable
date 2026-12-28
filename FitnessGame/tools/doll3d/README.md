@@ -7,6 +7,7 @@ Blender resolves relative output paths against the drive root.
 
 ```
 python -I 1_convert.py model.obj W/kitty.glb texture.png       # also copy models/kitty_hints.json to W/
+python -I 1_convert.py model.obj W/gyaru.glb texture.png models/gyaru.py   # with settings, for models that have SEEDS
 python -I RIG/build_rig.py RIG W/kitty.glb W/rigged.blend       # skeleton and skin weights
 python -I 3_morphs.py models/kitty.py W/rigged.blend W/doll     # weight cleanup, blend shapes, doll.glb
 python -I checks.py W/doll.npz
@@ -26,8 +27,14 @@ To add a body: write `models/<name>_hints.json` and `models/<name>.py`, run the 
 - Eight shapes are single regions, positive means larger. Training and the food rumours drive them.
 - `breastSag` and `buttSag` change the form at the same size: 1 hangs, 0 is the form at the start, -0.5 is lifted.
   `MorphDrive.cs` works them out from the fat and muscle of that part.
-- `rigged/` keeps the output of the second step for both bodies, so shapes can be rebuilt from the third.
+- `rigged/` keeps the output of the second step for every body, so shapes can be rebuilt from the third.
 - Only smooth offsets at the arm borders. Averaging across the uneven mesh ripples flat cloth by 2-3 mm.
+- `SEEDS` tells parts of one fused surface apart: each part grows from its boxes and stops at creases. `classify` then gets
+  the part number of every vertex, in the order of `SEEDS`.
+- `BASE` cuts off a pedestal. `DROP` removes parts, and `MIRROR` rebuilds the left body from the right one, which is how
+  Gyaru lost the handbag that was fused to her arm and hip. Her head, hair and left hand stay as they were.
+- `SKIN_CONTACT` is for bare arms that touch a bare torso: it closes the armpit with a fold. `NECK` lets a bare neck turn
+  with the head instead of parting from it.
 - Where a hand was fused to the clothes, `patch()` closes both sides, so arms can leave the body.
 - `Belly`, `*Butt` and `*Thigh` are soft bones: they only shift, driven by the springs in `wwwroot/js/doll-motion.js`.
 
@@ -36,7 +43,9 @@ arms hang and where the mouth is are set per body in `Models/DollModel.cs`; spri
 and how soft each part is at the moment comes from `MorphDrive.cs`.
 
 Exercises and eating are in `doll-moves.js`, one entry each: it says where hips, feet and hands go, and `doll-motion.js`
-solves arms and legs. Adding an exercise takes an entry there and one in `Models/Exercise.cs` with the same key.
+solves arms and legs. A hand can also say where its thumb points; forearm and wrist roll to it, and whatever she holds
+is fixed to the hand (`HOLD` in `doll-motion.js` says where). Food is `Drink`, `Bowl` or neither in `Food.cs`: sipped,
+spooned or bitten. Adding an exercise takes an entry there and one in `Models/Exercise.cs` with the same key.
 `/doll3d` has a button for every move, and `motion_checks.mjs` checks them all. `Services/Routine.cs` picks what she does.
 
 Pick models in an A-pose with arms off the body and legs apart. A long tight dress or hands on the hips can be built

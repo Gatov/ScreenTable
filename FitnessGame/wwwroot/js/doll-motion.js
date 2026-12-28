@@ -5,8 +5,16 @@ import { MOVES, blank } from "./doll-moves.js";
 
 const SIDES = [["Left", 1], ["Right", -1]];
 const STANCE = 0.62;   // share of a step cycle a foot spends on the ground
+const BLEND = 0.66;    // seconds into and out of a move
 const DEG = Math.PI / 180, TAU = Math.PI * 2;
-const FOOD = { x: 0, y: 0.045, z: 0.045 };   // the food sits on the palm
+// Things she holds, in the frame of the hand: towards the thumb, out of the palm, past the fingers. tip is the point that goes to the mouth.
+const HOLD = {
+    weights: { thumb: 0, palm: 0.012 },
+    bite:    { thumb: 0.055, palm: 0.022, tip: { thumb: 0.105, palm: 0.022 } },
+    drink:   { thumb: 0.058, palm: 0.026, tip: { thumb: 0.120, palm: 0.026 } },
+    spoon:   { thumb: 0.015, palm: 0.010, tip: { thumb: 0.040, palm: 0.035, past: 0.105 } },
+    bowl:    { thumb: 0, palm: 0.060 },
+};
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
 
 // Springs, one per soft bone. Each goes by the fat and muscle of its own part, see MorphDrive.cs.
@@ -85,18 +93,21 @@ export function createMotion(root, gait) {
     for (const [side] of SIDES) {
         const a = between(`${side}UpperArm`, `${side}LowerArm`), b = between(`${side}LowerArm`, `${side}Hand`);
         // The elbow bends the forearm forward, so its axis is square to the arm and to the front
-        arms[side] = { a, b, axis: a.clone().cross(Z).normalize(), palm: b.clone().normalize().multiplyScalar(0.075) };
+        // At rest the thumb points forward and the palm faces the body
+        const along = b.clone().normalize(), inward = along.clone().cross(Z).multiplyScalar(side === "Left" ? 1 : -1).normalize();
+        arms[side] = { a, b, axis: a.clone().cross(Z).normalize(), along, inward, palm: along.clone().multiplyScalar(0.075) };
     }
     const mouth = new Vector3(0, gait.mouthY, gait.mouthZ).sub(at("Head"));
 
     // ---- state
     let phase = 0, time = 0, walk = 0, life = 0, travelled = 0;
     let act = null, play = 0, beat = 0, move = blank();   // what she does, how far it is blended in, cycles done
+    const middle = { x: 0, z: 0 };   // of her body during a move, followed softly
     const springs = {};
     const P = {}, D = {}, d = {};   // place and turn of every bone in the world; turn relative to its parent
 
-    /** Turns of thigh and knee that put the ankle on target. */
-    function reach({ a, b, names }, target) {
+    /** Turns of thigh and knee that put the ankle on target. open: degrees the knee points to her left. */
+    function reach({ a, b, names }, target, open) {
         const n = X, up = rest[names[0]].parent;
         const want = target.clone().sub(P[names[0]]).applyQuaternion(D[up].clone().invert());
         const along = n.clone().multiplyScalar(b.dot(n)), flat = b.clone().sub(along);
@@ -104,7 +115,8 @@ export function createMotion(root, gait) {
         const k = (want.lengthSq() - a.lengthSq() - b.lengthSq()) / 2 - a.dot(along);
         const bend = Math.atan2(s, c) + Math.acos(clamp(k / r, -1, 1));
         const knee = new Quaternion().setFromAxisAngle(n, bend), tip = a.clone().add(b.clone().applyQuaternion(knee));
-        return { root: new Quaternion().setFromUnitVectors(tip.normalize(), want.normalize()), knee };
+        const root = new Quaternion().setFromUnitVectors(tip.normalize(), want.normalize());
+        return { root: turn(want, -open).multiply(root), knee };
     }
     /** The turn that brings direction u0 to u1 and, as far as that allows, n0 to n1. */
     function aim(u0, n0, u1, n1) {
@@ -121,6 +133,23 @@ export function createMotion(root, gait) {
         const lower = dir.clone().multiplyScalar(len).addScaledVector(upper, -la).normalize(), hinge = out.clone().cross(dir);
         return { upper: aim(a.clone().normalize(), axis, upper, hinge), lower: aim(b.clone().normalize(), axis, lower, hinge) };
     }
+    /**
+     * Rolls forearm and hand so that the thumb points along wish, as far as a wrist goes. The forearm takes half of the
+     * roll; what is missing after that the hand makes up by bending. All turns in the world.
+     */
+    function grip(side, lower, wish) {
+        const along = arms[side].along.clone().applyQuaternion(lower), flat = v => v.clone().addScaledVector(along, -v.dot(along));
+        const from = flat(Z.clone().applyQuaternion(lower)), to = flat(wish);
+        // Pointing along the forearm: no roll does better than another
+        const sure = smooth(to.length() / wish.length() / 0.3);
+        const roll = clamp(Math.atan2(from.clone().cross(to).dot(along), from.dot(to)) / DEG, -110, 110) * sure;
+        const hand = turn(along, roll).multiply(lower), thumb = Z.clone().applyQuaternion(hand), goal = wish.clone().normalize();
+        const axis = thumb.clone().cross(goal), off = Math.atan2(axis.length(), thumb.dot(goal)) / DEG;
+        if (axis.lengthSq() > 1e-8) hand.premultiply(turn(axis.normalize(), Math.min(30, off) * smooth((180 - off) / 40)));
+        return { fore: turn(along, roll / 2).multiply(lower), hand };
+    }
+    /** A point of the held thing, from the wrist, in the frame of the hand. */
+    const held = (side, { thumb, palm, past = 0 }) => arms[side].palm.clone().addScaledVector(arms[side].along, past).addScaledVector(Z, thumb).addScaledVector(arms[side].inward, palm);
     const place = name => {
         const { parent } = rest[name];
         P[name] = between(parent, name).applyQuaternion(D[parent]).add(P[parent]);
@@ -137,7 +166,7 @@ export function createMotion(root, gait) {
         // Walking: the pelvis moves over the standing leg, drops on the free side and turns with the leading foot
         const over = Math.sin(c) * w, lead = Math.cos(TAU * phase) * w;
         const hip = at("Hips").clone();
-        hip.x += 0.012 * shift + (0.012 + 0.012 * fat) * over;
+        hip.x += 0.016 * shift + (0.012 + 0.012 * fat) * over;
         hip.y += -0.005 * i - w * (0.016 + 0.011 * Math.cos(2 * c));
         hip.add(new Vector3(...move.hip).multiplyScalar(k));
         P.Hips = hip;
@@ -156,15 +185,15 @@ export function createMotion(root, gait) {
         const feet = {};
         let rise = 0;
         for (const [side, sx] of SIDES) {
-            const ball = at(`${side}Toes`), g = gaitFoot((phase + (sx > 0 ? 0 : 0.5)) % 1, gait.stride, gait.toeUp, 0.045);
+            const ball = at(`${side}Toes`), g = gaitFoot((phase + (sx > 0 ? 0 : 0.5)) % 1, gait.stride * mix(1, move.stride, k), gait.toeUp, mix(0.045, move.lift, k));
             const own = move.feet[side], up = k * own.y;
-            const pitch = g.pitch * w + k * own.pitch, q = turn(X, pitch), heel = 0.15 * Math.sin(Math.max(0, -pitch) * DEG);
+            const pitch = g.pitch * w + k * own.pitch, q = turn(Y, sx * k * own.yaw).multiply(turn(X, pitch)), heel = 0.15 * Math.sin(Math.max(0, -pitch) * DEG);
             const x = sx * mix(mix(sx * ball.x, gait.stand, smooth(life)), gait.walk, w) + sx * k * own.x;
             // Feet closer together than in the rest pose: the same legs stand taller
             const { names, whole } = limbs[side], out = x + between(`${side}Toes`, names[2]).x - at(names[0]).x;
             rise += (Math.sqrt(whole.lengthSq() - out * out - whole.z * whole.z) + whole.y) / 2;
             const p = new Vector3(x, ball.y + g.y * w + heel + up, mix(ball.z, ballZ + g.z, w) + k * own.z);
-            feet[side] = { ankle: between(`${side}Toes`, `${side}Foot`).applyQuaternion(q).add(p), q, toes: turn(X, -pitch * g.flat * (1 - clamp(up / 0.04, 0, 1))) };
+            feet[side] = { up, ankle: between(`${side}Toes`, `${side}Foot`).applyQuaternion(q).add(p), q, toes: turn(X, -pitch * g.flat * (1 - clamp(up / 0.04, 0, 1))) };
         }
         hip.y += rise;
         let short = 0;
@@ -172,7 +201,9 @@ export function createMotion(root, gait) {
             place(`${side}UpperLeg`);
             const { a, b } = limbs[side], v = feet[side].ankle.clone().sub(P[`${side}UpperLeg`]);
             const len = (a.length() + b.length()) * 0.9995, flat2 = v.x * v.x + v.z * v.z;
-            short = Math.max(short, -v.y - Math.sqrt(Math.max(0, len * len - flat2)));
+            // A foot in the air does not pull her down: out of reach, that leg is simply straight
+            const holds = 1 - smooth(feet[side].up / 0.05);
+            if (holds > 0) short = Math.max(short, holds * (-v.y - Math.sqrt(Math.max(0, len * len - flat2))));
         }
         hip.y -= short;
         limits.drop = Math.max(limits.drop ?? 0, short);
@@ -181,7 +212,14 @@ export function createMotion(root, gait) {
         for (const [side, sx] of SIDES) {
             const leg = limbs[side], [thigh, shin, ankle] = leg.names, foot = feet[side];
             place(thigh);
-            const bent = reach(leg, foot.ankle);
+            const { back } = move.feet[side];
+            if (back) {   // straight, from wherever the hip joint is now
+                const whole = (leg.a.length() + leg.b.length()) * 0.998;
+                const low = foot.ankle.y;
+                foot.ankle.lerp(new Vector3(0, -Math.cos(back * DEG), -Math.sin(back * DEG)).multiplyScalar(whole).add(P[thigh]), k * smooth(back / 25));
+                foot.ankle.y = Math.max(foot.ankle.y, mix(low, foot.ankle.y, smooth((back - 15) / 20)));   // clear of the floor at first
+            }
+            const bent = reach(leg, foot.ankle, sx * k * move.feet[side].open);
             d[thigh] = bent.root; d[shin] = bent.knee;
             place(thigh); place(shin);
             d[ankle] = D[shin].clone().invert().multiply(foot.q);
@@ -192,29 +230,32 @@ export function createMotion(root, gait) {
             // Arms hang lower than in the rest pose, less so on a heavy body, and swing against the legs
             const swing = lead * sx, hang = gait.armDrop * (1 - 0.6 * fat) * smooth(life);
             d[`${side}UpperArm`] = euler((17 * swing + 2) * w - 0.8 * shift, 0, sx * (0.8 * breath + (1.5 + 2 * fat) * w - hang));
-            d[`${side}LowerArm`] = euler(-(12 + 9 * Math.max(0, -swing)) * w - 2 * i);
-            const names = ["UpperArm", "LowerArm", "Hand"].map(n => side + n), eats = move.bite !== null && side === "Right";
+            d[`${side}LowerArm`] = euler(-(12 + 9 * Math.max(0, -swing)) * w - 6 * i);
+            const names = ["UpperArm", "LowerArm", "Hand"].map(n => side + n);
             for (const name of names) place(name);
             const hand = move.hands[side];
-            if (k === 0 || !hand && !eats) continue;
+            if (k === 0 || !hand) continue;
 
-            // Where the wrist goes. Food is brought to the mouth itself, so the hand's own length is taken off.
+            // Where the wrist goes, seen from the shoulder: along the axes of the world or of the bone in "on"
             const arm = arms[side], full = arm.a.length() + arm.b.length(), shoulder = P[names[0]];
-            const spot = (o, u, f) => new Vector3(sx * o, u, f).multiplyScalar(full).add(shoulder);
-            const pole = eats ? new Vector3(sx * 0.75, -1, 0.1) : new Vector3(sx * hand.pole[0], hand.pole[1], hand.pole[2]);
-            let wrist = eats ? null : spot(...hand.at);
-            if (eats) {
-                const lips = mouth.clone().applyQuaternion(D.Head).add(P.Head).add(new Vector3(0, 0, 0.045));
-                const goal = spot(0.05, -0.3, 0.75 + 0.15 * fat).lerp(lips, move.bite);
-                wrist = goal.clone();
-                for (let n = 0; n < 4; n++) {   // the hand follows the forearm, which follows from the wrist
-                    const { lower } = reachArm(side, wrist, pole);
-                    wrist = goal.clone().sub(arm.palm.clone().applyQuaternion(lower)).sub(FOOD);
+            const vec = ([o, u, f]) => { const v = new Vector3(sx * o, u, f); return hand.on ? v.applyQuaternion(D[hand.on]) : v; };
+            const pole = vec(hand.pole), wish = hand.thumb && vec(hand.thumb), goal = vec(hand.at).multiplyScalar(full).add(shoulder);
+            let { upper, lower } = reachArm(side, goal, pole), turned = wish ? grip(side, lower, wish) : { fore: lower, hand: lower };
+            if (hand.brings) {
+                // What she eats goes to the mouth, not the wrist, so the way from one to the other is taken off.
+                // That way depends on the turn of the hand, and that on where the wrist is.
+                const lips = mouth.clone().applyQuaternion(D.Head).add(P.Head).add(new Vector3(0, 0, 0.012));
+                goal.lerp(lips, hand.near);
+                const tip = held(side, HOLD[hand.brings].tip);
+                for (let n = 0; n < 8; n++) {
+                    ({ upper, lower } = reachArm(side, goal.clone().sub(tip.clone().applyQuaternion(turned.hand)), pole));
+                    turned = grip(side, lower, wish);
                 }
             }
-            const { upper, lower } = reachArm(side, wrist, pole), above = D[rest[names[0]].parent].clone().invert();
+            const above = D[rest[names[0]].parent].clone().invert();
             d[names[0]].slerp(above.multiply(upper), k);
-            d[names[1]].slerp(upper.clone().invert().multiply(lower), k);
+            d[names[1]].slerp(upper.clone().invert().multiply(turned.fore), k);
+            d[names[2]] = new Quaternion().slerp(turned.fore.clone().invert().multiply(turned.hand), k);
             for (const name of names) place(name);
         }
     }
@@ -252,28 +293,40 @@ export function createMotion(root, gait) {
         get travelled() { return travelled; },
         get walking() { return smooth(walk); },
         /** True once standing still with nothing left swinging. */
-        get settled() { return life < 1e-3 && walk < 1e-3 && play === 0 && Object.values(springs).every(m => !m.off || m.off.lengthSq() < 1e-9 && m.v.lengthSq() < 1e-7); },
+        get settled() { return life < 1e-3 && walk < 1e-3 && play === 0 && Math.hypot(middle.x, middle.z) < 1e-3 && Object.values(springs).every(m => !m.off || m.off.lengthSq() < 1e-9 && m.v.lengthSq() < 1e-7); },
         /** Degrees she is turned to show the move. */
         get facing() { return act ? MOVES[act.move].facing * smooth(play) : 0; },
-        /** How far the scene moves sideways meanwhile. */
-        get shift() { return act ? (MOVES[act.move].shift ?? 0) * smooth(play) : 0; },
-        /** What she holds: { kind: "weights" | "food", shown 0..1, left: size of the food, bite, hands: [{ p, q }] }, or null. */
+        /** Where to put her, [x, z] after turning by facing, so that the middle of her body stays in the middle of the picture. */
+        get place() {
+            const a = this.facing * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+            return [-(middle.x * c + middle.z * s), -(middle.z * c - middle.x * s)];
+        },
+        /**
+         * What she holds, or null: { kind: "weights" | "food", act, shown 0..1, left 0..1, bites, things: [{ what, p, q, tip }] }.
+         * what is a key of HOLD, tip the point that goes to the mouth. q turns y to the top of the thing and z to its front;
+         * for weights and the spoon z is the direction of the thumb.
+         */
         get held() {
             const kind = !act || play === 0 ? null : MOVES[act.move].weights ? "weights" : act.move === "eat" ? "food" : null;
             if (!kind) return null;
-            const hands = (kind === "food" ? ["Right"] : ["Left", "Right"]).map(side => {
-                const q = D[`${side}Hand`], p = arms[side].palm.clone().applyQuaternion(q).add(P[`${side}Hand`]);
-                return { p: kind === "food" ? p.add(FOOD) : p, q };
-            });
-            return { kind, act, shown: smooth(play), left: move.food, bite: move.bite ?? 0, hands };
+            const thing = (side, what) => {
+                const q = D[`${side}Hand`], put = v => v.applyQuaternion(q).add(P[`${side}Hand`]), { inward, along } = arms[side], { tip } = HOLD[what];
+                const stand = what === "bowl" ? aim(Y, Z, inward, along) : what === "bite" || what === "drink" ? aim(Y, Z, Z, inward.clone().negate()) : null;
+                return { what, p: put(held(side, HOLD[what])), q: stand ? q.clone().multiply(stand) : q.clone(), tip: tip && put(held(side, tip)) };
+            };
+            const things = kind === "weights" ? SIDES.map(([side]) => thing(side, "weights"))
+                : act.bowl ? [thing("Right", "spoon"), thing("Left", "bowl")] : [thing("Right", act.drink ? "drink" : "bite")];
+            return { kind, act, shown: smooth(play), left: move.left, bites: move.bites, things };
         },
+        /** Camera zoom, below 1 for moves that need more room than the picture has. */
+        get zoom() { return act ? 1 + ((MOVES[act.move].zoom ?? 1) - 1) * smooth(play) : 1; },
         /** For the checks: where every bone is now, and where it rests. */
         world: { P, D },
         rest: name => at(name),
         lips: () => mouth.clone().applyQuaternion(D.Head).add(P.Head),
         /**
          * mode: "still", "idle", "walk" or "active". Changes of mode ease in. Writes the bones.
-         * wanted: what she does while active, { move: key of MOVES, drink }. Anything else is resting.
+         * wanted: what she does while active, { move: key of MOVES, emoji, drink, bowl }. Anything else is resting.
          */
         step(dt, mode, influences, bounce = 1, wanted = null) {
             const body = build(influences), limits = {}, ease = (v, to, s) => v + clamp(to - v, -dt / s, dt / s);
@@ -282,9 +335,9 @@ export function createMotion(root, gait) {
             // One move ends before the next begins
             const same = act && wanted && act.move === wanted.move && act.emoji === wanted.emoji;
             if (!same) {
-                play = ease(play, 0, 0.45);
+                play = ease(play, 0, BLEND);
                 if (play === 0) { act = wanted; beat = 0; }
-            } else play = ease(play, 1, 0.45);
+            } else play = ease(play, 1, BLEND);
             const doing = act && MOVES[act.move];
             walk = ease(walk, mode === "walk" || same && doing.steps ? 1 : 0, 0.8);
             time += dt;
@@ -293,7 +346,7 @@ export function createMotion(root, gait) {
                 beat += dt / (doing.period * (act.move === "eat" ? 1 : 1 + 0.25 * body.fat));
                 for (const j of doing.jolts ?? []) if (Math.floor(beat - j) > Math.floor(before - j)) land(j < 0.5 ? -1 : 1, body, 1.3 * smooth(play));
                 move = blank();
-                doing.pose(beat, move, { drink: act.drink, step: phase });
+                doing.pose(beat, move, { drink: act.drink, bowl: act.bowl, step: phase });
             } else move = blank();
             const cycle = 1.12 * (1 + 0.2 * body.fat);
             if (walk > 0) {
@@ -301,9 +354,14 @@ export function createMotion(root, gait) {
                 phase = (phase + dt / cycle) % 1;
                 if (phase < before) land(1, body);
                 else if (before < 0.5 && phase >= 0.5) land(-1, body);
-                travelled += dt * smooth(walk) * 2 * gait.stride / (STANCE * cycle);
+                travelled += dt * smooth(walk) * 2 * gait.stride * mix(1, move.stride, smooth(play)) / (STANCE * cycle);
             } else phase = 0;
             pose(body, limits);
+            const ends = ["Head", "LeftHand", "RightHand", "LeftToes", "RightToes", "Hips"].map(n => P[n]), follow = 1 - Math.exp(-dt / 0.5);
+            for (const k of ["x", "z"]) {
+                const v = ends.map(p => p[k]), to = play > 0 ? smooth(play) * (Math.min(...v) + Math.max(...v)) / 2 : 0;
+                middle[k] += (to - middle[k]) * follow;
+            }
             spring(dt, body, bounce);
             for (const name of order) {
                 const b = bones[name], r = rest[name];

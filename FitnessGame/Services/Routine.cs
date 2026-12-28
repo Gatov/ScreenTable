@@ -8,7 +8,7 @@ namespace FitnessGame.Services;
 /// </summary>
 public class Routine
 {
-    const double MealSeconds = 5.6, ExerciseSeconds = 9, RestSeconds = 3;
+    const double MealSeconds = 6.2, ExerciseSeconds = 9, RestSeconds = 3;
 
     readonly Dictionary<Act, double> _due = new();
     double _left;

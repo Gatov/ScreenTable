@@ -2,130 +2,161 @@
 // A move only says where things should be; doll-motion.js blends it over the idle pose and solves arms and legs.
 //
 // period: seconds per cycle on a light body. facing: degrees she turns, so the move reads well from the front view.
-// shift: how far the whole scene then moves to her front (negative) or back, to stay in the picture.
+// zoom: below 1 for moves wider than the picture. She is kept in the middle by doll-motion.js.
 // weights: she holds dumbbells. steps: she walks meanwhile. jolts: points of the cycle where a foot lands.
-// pose(p, m, { drink, step }): p is the count of cycles so far, step the point in the walk (0 = left heel lands).
+// pose(p, m, { drink, bowl, step }): p is the count of cycles so far, step the point in the walk (0 = left heel lands).
 // Fill in m, see blank():
-//   hip, feet  offsets in model units (feet: x outward, y up, z forward, pitch = heel up)
+//   hip, feet  offsets in model units (feet: x outward, y up, z forward, pitch = heel up, yaw = toes out,
+//              open = knee out, back = degrees the whole leg swings back without bending)
 //   turn, spine, chest, head  degrees around x (forward), y (to her left), z
-//   hands  wrist from the shoulder joint, in arm lengths: outward, up, forward. pole: where the elbow points
-const TAU = Math.PI * 2;
+//   hands  at: wrist from the shoulder joint, in arm lengths: outward, up, forward. pole: where the elbow points.
+//          thumb: where the thumb points, which rolls the forearm; left out, the hand just follows the forearm.
+//          on: a bone whose axes all three go by, instead of those of the world.
+//          brings: what the hand takes to the mouth, a key of HOLD in doll-motion.js; "at" is then the place of its tip,
+//          and near how close that is to the lips, 0..1
+const TAU = Math.PI * 2, DEG = Math.PI / 180;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const smooth = t => (t = clamp(t, 0, 1), t * t * (3 - 2 * t));
-const wave = p => (1 - Math.cos(TAU * p)) / 2;                                   // 0 at rest, 1 half way
 const hold = (p, a = 0.3, b = 0.7) => smooth(p / a) * (1 - smooth((p - b) / (1 - b)));   // stays at 1 from a to b
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+/** One repetition: up with some force, a short stop, slowly down again, a breath. late: cycles this part follows behind. */
+const rep = (p, late = 0) => { const u = (p - late + 1) % 1; return u < 0.5 ? smooth(u / 0.32) : 1 - smooth((u - 0.44) / 0.46); };
 
 const SIDES = ["Left", "Right"];
-const HANG = [0.2, -0.95, 0.12];
+const HANG = [0.2, -0.95, 0.12], FORWARD = [0, 0.1, 1];
 
 export const blank = () => ({
     hip: [0, 0, 0], turn: [0, 0, 0], spine: [0, 0, 0], chest: [0, 0, 0], head: [0, 0, 0],
-    feet: { Left: { x: 0, y: 0, z: 0, pitch: 0 }, Right: { x: 0, y: 0, z: 0, pitch: 0 } },
+    feet: Object.fromEntries(SIDES.map(s => [s, { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, open: 0, back: 0 }])),
     hands: {},      // a side left out keeps its idle arm
-    bite: null,     // how close the right hand is to the mouth, 0..1
-    food: 1,        // how much of the food is left
+    stride: 1,      // length of a step against her usual one
+    lift: 0.045,    // how high the feet come while walking
+    left: 1,        // size of the food, 0 when it is all gone
+    bites: 0,       // how many bites are missing
 });
 /** Same for both hands. */
-const both = (m, at, pole) => { for (const s of SIDES) m.hands[s] = { at, pole }; };
+const both = (m, hand) => { for (const s of SIDES) m.hands[s] = hand; };
 /** Two mirrored halves per cycle: her side (1 left, -1 right) and the point within the half. */
 const sides = p => [p % 1 < 0.5 ? 1 : -1, (p % 1) * 2 % 1];
+/** Swings a leg back from the hip without bending it. */
+const swingBack = (foot, degrees, leg = 0.84) => {
+    foot.back = degrees;
+    foot.z = -leg * Math.sin(degrees * DEG);
+    foot.y = leg * (1 - Math.cos(degrees * DEG));
+};
 
 export const MOVES = {
     hike: {
-        period: 2, facing: 15, steps: true,
+        period: 2, facing: 28, zoom: 0.88, steps: true,
         pose(p, m, { step }) {
-            const lead = Math.cos(TAU * step);
-            m.turn[0] = 5; m.spine[0] = 3; m.head[0] = -5;
-            SIDES.forEach((side, i) => { m.hands[side] = { at: [0.1, -0.76, 0.22 + (i ? 0.26 : -0.26) * lead], pole: [0.15, -0.6, -1] }; });
-        },
-    },
-    cardio: {   // jogging on the spot
-        period: 0.72, facing: 20, jolts: [0, 0.5],
-        pose(p, m) {
-            const s = Math.sin(TAU * p), up = 0.03 * Math.max(0, Math.abs(s) - 0.3);
-            m.hip[1] = -0.03 + 0.03 * Math.abs(s) + up;
-            m.turn = [6, -6 * s, 0]; m.chest[1] = 12 * s; m.head = [-4, -5 * s, 0];
+            const lead = Math.cos(TAU * step), push = Math.cos(2 * TAU * (step - 0.1));
+            m.stride = 1.2; m.lift = 0.1;
+            m.turn[0] = 7 + push; m.spine[0] = 4; m.chest = [1, 5 * lead, 0]; m.head = [-8 - push, -4 * lead, 0];
             SIDES.forEach((side, i) => {
-                const lift = Math.max(0, i ? -s : s) ** 1.4, swing = i ? s : -s;
-                Object.assign(m.feet[side], { y: 0.17 * lift + up, z: 0.05 * lift, pitch: 30 * lift });
-                m.hands[side] = { at: [0.02, -0.42 + 0.16 * swing, 0.38 + 0.3 * swing], pole: [0.2, -0.6, -1] };
+                const swing = i ? lead : -lead;   // against the leg of the same side
+                m.hands[side] = { at: [0.1 - 0.06 * swing, -0.6 + 0.16 * Math.max(0, swing), 0.2 + 0.42 * swing], pole: [0.25, -0.5, -1], thumb: [-0.25, 0.6, 0.8] };
             });
         },
     },
-    yoga: {   // the airplane: balancing on one leg
-        period: 9, facing: 68,
+    cardio: {   // jogging on the spot
+        period: 0.72, facing: 30, zoom: 0.92, jolts: [0, 0.5],
         pose(p, m) {
-            const [s, u] = sides(p), e = hold(u, 0.35, 0.7), sway = Math.sin(TAU * p * 5) * e;
-            m.hip = [s * 0.075 * e, -0.02 * e, -0.05 * e];
-            m.turn = [38 * e, 0, 1.2 * sway]; m.chest[0] = -8 * e; m.head[0] = -22 * e;
-            const foot = m.feet[s > 0 ? "Right" : "Left"];
-            foot.y = 0.3 * e; foot.z = -0.44 * e; foot.x = -0.03 * e; foot.pitch = 60 * e;
-            both(m, mix(HANG, [0.9, 0.02 + 0.03 * sway, -0.3], e), [0.1, -0.5, -1]);
+            const s = Math.sin(TAU * p), up = 0.045 * Math.max(0, Math.abs(s) - 0.3);
+            m.hip[1] = -0.045 + 0.04 * Math.abs(s) + up;
+            m.turn = [8, -7 * s, 0]; m.spine[1] = 4 * s; m.chest = [2, 13 * s, 0]; m.head = [-7 + 2 * Math.abs(s), -9 * s, 0];
+            SIDES.forEach((side, i) => {
+                // The heel comes up behind, then the knee comes through
+                const u = clamp(((p + i / 2) % 1) * 2, 0, 1), lift = Math.sin(Math.PI * u) ** 1.3, swing = i ? s : -s;
+                Object.assign(m.feet[side], { y: 0.25 * lift + up, z: lift * (-0.17 + 0.36 * u), pitch: lift * (75 - 60 * u) });
+                m.hands[side] = { at: [0.06 - 0.1 * Math.max(0, swing), -0.38 + 0.2 * swing, 0.3 + 0.36 * swing], pole: [0.25, -0.6, -1], thumb: [-0.35, 0.9, 0.4] };
+            });
+        },
+    },
+    yoga: {   // the airplane: balancing on one leg, everything else in one line
+        period: 9, facing: 38, zoom: 0.65,
+        pose(p, m) {
+            const [s, u] = sides(p), e = hold(u, 0.34, 0.68), arms = hold(u - 0.02, 0.24, 0.72), sway = (Math.sin(TAU * p * 5) + 0.5 * Math.sin(TAU * p * 8.3)) * e;
+            m.hip = [s * 0.078 * e, -0.015 * e, -0.03 * e];
+            m.turn = [48 * e, 0, 1.2 * sway]; m.spine[0] = -4 * e; m.chest = [-8 * e, 0, -0.8 * sway]; m.head[0] = -26 * e;
+            const foot = m.feet[s > 0 ? "Right" : "Left"], ankle = m.feet[s > 0 ? "Left" : "Right"];
+            swingBack(foot, 52 * e); foot.x = -0.04 * e; foot.pitch = 78 * e; foot.y += 0.04 * hold(u, 0.14, 0.86); ankle.open = 3 * sway;
+            SIDES.forEach((side, i) => { m.hands[side] = { at: mix(HANG, [0.56, 0.06 + (i ? 0.04 : -0.04) * sway, -0.68], arms), pole: [0.1, -0.4, -1], thumb: mix(FORWARD, [0, 0.1, 1], arms) }; });
         },
     },
     chest: {   // dumbbell press, straight ahead
-        period: 2.4, facing: 38, shift: -0.08, weights: true,
+        period: 2.6, facing: 38, zoom: 0.87, weights: true,
         pose(p, m) {
-            const e = wave(p);
-            m.turn[0] = -2 + 3 * e; m.chest[0] = -4 + 3 * e;
-            both(m, mix([0.42, -0.2, 0.52], [-0.12, -0.02, 0.96], e), [1, -0.45, -0.2]);
+            const e = rep(p), body = rep(p, 0.04);
+            m.hip = [0, -0.012, 0.01 - 0.02 * body]; m.turn[0] = -3 + 5 * body; m.chest[0] = -8 + 9 * body; m.head[0] = 3 - 5 * body;
+            both(m, { at: mix([0.5, -0.12, 0.34], [-0.02, 0, 0.98], e), pole: [1, -0.35, -0.3], thumb: [-1, 0, 0.12] });
         },
     },
     back: {   // bent-over row
-        period: 2.2, facing: 52, shift: -0.08, weights: true,
+        period: 2.4, facing: 55, weights: true,
         pose(p, m) {
-            const e = wave(p);
-            m.hip = [0, -0.05, -0.1]; m.turn[0] = 34 - 3 * e; m.spine[0] = 7; m.chest[0] = 4 - 5 * e; m.head[0] = -28;
-            both(m, mix([0.12, -0.95, 0.16], [0.42, -0.42, 0.02], e), [0.45, 0.5, -1]);
+            const e = rep(p), body = rep(p, 0.05);
+            m.hip = [0, -0.08, -0.14]; m.turn[0] = 46 - 5 * body; m.spine[0] = 5; m.chest[0] = 5 - 11 * body; m.head[0] = -30 + 4 * body;
+            for (const s of SIDES) Object.assign(m.feet[s], { x: 0.02, open: 5, yaw: 5 });
+            both(m, { at: mix([0.06, -0.97, 0.12], [0.26, -0.36, -0.22], e), pole: [0.35, 0.5, -1], thumb: mix([-0.5, 0, 1], [-0.1, 0.1, 1], e) });
         },
     },
-    arms: {   // curls, one arm after the other
-        period: 2.8, facing: 25, weights: true,
+    arms: {   // curls, one arm after the other; the palm turns up on the way
+        period: 3.2, facing: 25, weights: true,
         pose(p, m) {
             SIDES.forEach((side, i) => {
-                const e = hold((p + i / 2) % 1, 0.35, 0.42);
-                m.hands[side] = { at: mix([0.24, -0.94, 0.14], [0.22, -0.2, 0.44], Math.sin(e * Math.PI / 2)), pole: [0.35, -1, -0.45] };
-                m.turn[2] += (i ? -1 : 1) * 1.2 * e;
+                const u = (p + i / 2) % 1, e = u < 0.5 ? hold(u * 2, 0.36, 0.48) : 0, t = smooth(e * 1.5), sx = i ? -1 : 1;
+                m.hands[side] = { at: [0.2 - 0.02 * e, -0.95 + 0.8 * (1 - Math.cos(e * Math.PI / 2)) + 0.03 * e, 0.1 + 0.42 * Math.sin(e * Math.PI * 0.62)], pole: [0.25, -1, -0.5], thumb: mix([-0.2, 0, 1], [1, 0.1, 0.25], t) };
+                m.turn[2] += sx * 1.5 * e; m.chest[0] -= 2.5 * e; m.head[1] += sx * 7 * e; m.head[0] += 4 * e; m.hip[0] -= sx * 0.008 * e;
             });
         },
     },
     abs: {   // standing crunch, elbow to the opposite knee
-        period: 2.6, facing: 25,
+        period: 2.8, facing: 22, zoom: 0.95,
         pose(p, m) {
-            const [s, u] = sides(p), e = wave(u), foot = m.feet[s > 0 ? "Left" : "Right"];
-            m.hip = [-s * 0.07 * e, -0.01 * e, 0];
-            m.turn[2] = -s * 2 * e; m.spine = [12 * e, s * 8 * e, 0]; m.chest = [10 * e, s * 14 * e, 0]; m.head = [2 * e, -s * 8 * e, 0];
-            foot.y = 0.3 * e; foot.z = 0.1 * e; foot.pitch = 20 * e;
-            both(m, [0.04, -0.12, 0.48], [0.3, -1, 0.1]);
+            const [s, u] = sides(p), e = rep(u), body = rep(u, 0.03), foot = m.feet[s > 0 ? "Left" : "Right"];
+            m.hip = [-s * 0.075 * e, -0.01 * e, 0];
+            m.turn = [-3 * e, 0, -s * 2 * e]; m.spine = [17 * body, s * 10 * body, 0]; m.chest = [17 * body, s * 22 * body, 0]; m.head = [6 * body, -s * 10 * body, 0];
+            foot.y = 0.4 * e; foot.z = 0.17 * e; foot.x = -0.03 * e; foot.pitch = 15 * e;
+            both(m, { on: "Chest", at: mix([0.22, 0.5, 0.08], [0.14, 0.46, 0.2], body), pole: mix([1, 0.05, 0.05], [0.6, -0.6, 1], body), thumb: [0.2, -0.6, -1] });
         },
     },
     legs: {   // squat
-        period: 2.6, facing: 42, shift: -0.12,
+        period: 2.9, facing: 42, zoom: 0.80,
         pose(p, m) {
-            const e = wave(p);
-            m.hip = [0, -0.21 * e, -0.13 * e]; m.turn[0] = 26 * e; m.spine[0] = 4 * e; m.chest[0] = -5 * e; m.head[0] = -18 * e;
-            for (const s of SIDES) m.feet[s].x = 0.025;
-            both(m, mix(HANG, [-0.06, -0.12, 0.9], e), [0.7, -0.8, 0]);
+            const u = p % 1, e = smooth(u / 0.45) * (1 - smooth((u - 0.52) / 0.33)), arms = smooth(u / 0.4) * (1 - smooth((u - 0.58) / 0.34));   // slowly down, faster up
+            m.hip = [0, -0.3 * e, -0.17 * e]; m.turn[0] = 34 * e; m.spine[0] = 3 * e; m.chest[0] = -9 * e; m.head[0] = -22 * e;
+            for (const s of SIDES) Object.assign(m.feet[s], { x: 0.045, yaw: 14, open: 6 + 12 * e });
+            both(m, { at: mix(HANG, [-0.08, -0.02, 0.92], arms), pole: [0.7, -0.8, 0], thumb: mix(FORWARD, [-0.3, 1, 0.1], arms) });
         },
     },
-    glutes: {   // standing kickback
-        period: 3, facing: 60, shift: -0.03,
+    glutes: {   // standing kickback with a straight leg
+        period: 3.4, facing: 52, zoom: 0.63,
         pose(p, m) {
-            const [s, u] = sides(p), e = wave(u), foot = m.feet[s > 0 ? "Left" : "Right"];
-            m.hip = [-s * 0.07 * Math.sqrt(e), -0.03, -0.03]; m.turn[0] = 14 + 10 * e; m.spine[0] = 3; m.chest[0] = -4; m.head[0] = -12 - 6 * e;
-            foot.y = 0.16 * e; foot.z = -0.36 * e; foot.pitch = 45 * e;
-            both(m, [0.0, -0.3, 0.5], [1, -0.7, 0]);
+            const [s, u] = sides(p), e = rep(u), body = rep(u, 0.03), over = hold(u, 0.2, 0.75), foot = m.feet[s > 0 ? "Left" : "Right"];
+            m.hip = [-s * 0.07 * over, -0.02, -0.02]; m.turn[0] = 12 + 16 * body; m.spine[0] = 2; m.chest[0] = -4 - 3 * body; m.head[0] = -10 - 9 * body;
+            swingBack(foot, 42 * e); foot.pitch = 48 * e; foot.y += 0.015 * over;
+            both(m, { at: [0.02, -0.26 + 0.05 * body, 0.5], pole: [1, -0.7, 0], thumb: [-0.35, 1, 0.1] });
         },
     },
-    eat: {   // three bites
-        period: 1.7, facing: 20,
-        pose(p, m, { drink }) {
-            const u = p % 1, near = hold(clamp((u - 0.05) / 0.8, 0, 1), 0.42, 0.58), n = Math.floor(p) % 3, bitten = n + (u > 0.45 ? 1 : 0);
-            m.bite = near;
-            m.food = drink ? 1 : [1, 0.82, 0.62, 0][bitten];
-            m.head[0] = drink ? -11 * near : 5 * near + (near < 0.3 ? 1.1 * Math.sin(TAU * p * 3.6) : 0);
-            m.chest[0] = drink ? -2 * near : 2 * near;
+    eat: {   // three bites, sips or spoonfuls
+        period: 1.9, facing: 14,
+        pose(p, m, { drink, bowl }) {
+            const u = p % 1, near = hold(clamp((u - 0.04) / 0.82, 0, 1), 0.42, 0.6), n = Math.floor(p) % 3, after = Math.max(0, u - 0.62) / 0.38;
+            // Chewing, once the hand is on its way down
+            m.head[0] = (drink ? -15 : 7) * near + (drink ? 0 : 1.3 * Math.sin(TAU * p * 5) * Math.sin(Math.PI * Math.max(after, 0)));
+            m.chest[0] = (drink ? -4 : 3) * near;
+            if (bowl) {
+                // The left hand is under the bowl and comes up to meet the spoon
+                m.head[0] += 7 * (1 - near); m.chest[0] += 1;
+                m.hands.Left = { at: [-0.3, -0.42 + 0.05 * near, 0.6], pole: [0.8, -1, -0.2], thumb: [1, 0, 0.1] };
+                m.hands.Right = { brings: "spoon", near, at: [-0.66, -0.12, 0.74], pole: mix([1, -0.3, 0.1], [0.6, -1, -0.1], near), thumb: mix([-0.2, 0.6, -0.8], [-0.3, 0.2, -1], near) };
+            } else if (drink) {
+                m.hands.Right = { brings: "drink", near, at: [-0.15, -0.12, 0.72], pole: mix([1, -0.8, 0], [1, -0.25, 0.25], near), thumb: mix([0, 1, 0], [0, 0.6, -0.8], near) };
+            } else {
+                m.bites = n + (u > 0.42 ? 1 : 0);
+                m.left = n === 0 ? smooth(u / 0.1) : 1;
+                m.hands.Right = { brings: "bite", near, at: [-0.15, -0.14, 0.72], pole: mix([1, -0.8, 0], [1, -0.5, 0.2], near), thumb: mix([0, 1, 0.05], [-0.1, 0.85, -0.5], near) };
+            }
         },
     },
 };

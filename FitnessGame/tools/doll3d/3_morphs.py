@@ -27,7 +27,10 @@ def classify():
         if (new==lab).all(): break
         lab=new
     lo=np.full((n,3),9.); hi=-lo; np.minimum.at(lo,lab,co); np.maximum.at(hi,lab,co)       # bounds of the separate part each vertex belongs to
-    hair,hand,green=(np.array(a) for a in M.classify(X,Y,Z,R,G,B,mx,sat,lo[lab],hi[lab]))   # green: the skirt or dress, whatever its colour
+    part=me.attributes.get('_PART') or me.attributes.get('_part')     # from SEEDS in 1_convert.py, for models that have them
+    if part: q=np.empty(n,np.float32); part.data.foreach_get('value',q); part=[np.round(q).astype(int)]
+    else: part=[]
+    hair,hand,green=(np.array(a) for a in M.classify(X,Y,Z,R,G,B,mx,sat,lo[lab],hi[lab],*part))   # green: the skirt or dress, whatever its colour
     print('CLASSES hair',hair.sum(),'hand/forearm',hand.sum(),'green',green.sum())
     # fill specks: majority vote over neighbours
     e=np.empty(len(me.edges)*2,int); me.edges.foreach_get('vertices',e); e=e.reshape(-1,2)
@@ -62,24 +65,47 @@ own=lambda e:{f[fl] for f in e.link_faces}
 cut=[e for e in bm.edges if len(own(e))>1 and not own(e)<={0,3} and not own(e)<={0,4}
      and not (own(e)=={0,2} and sleeve(max(v.co.z for v in e.verts)) and abs(e.verts[0].co.x)>M.SLEEVE_X)]
 for e in cut: e[contact]=int(own(e)=={0,2})
+if getattr(M,'SKIN_CONTACT',False):                      # bare arm on bare skin: the border follows the triangles in zigzags, so straighten it
+    line=[e for e in cut if own(e)=={0,2}]; nb={}
+    for e in line:
+        for v in e.verts: nb.setdefault(v,[]).append(e.other_vert(v))
+    for _ in range(12):
+        to={v:v.co*.5+sum((q.co for q in ns),v.co*0)/len(ns)*.5 for v,ns in nb.items() if len(ns)==2}
+        for v,c in to.items(): v.co=c
 before=len(bm.verts); bmesh.ops.split_edges(bm,edges=cut); print('SPLIT edges',len(cut),'verts added',len(bm.verts)-before)
 def patch():
     '''Close both sides of every hand contact, so an arm can leave the body without showing a hole.'''
     uvl=bm.loops.layers.uv[0]; dl=bm.verts.layers.deform.verify(); after={}
     for e in bm.edges:                                     # walk each border so that the new faces keep the winding of the old
         if e[contact] and len(e.link_faces)==1: l=e.link_loops[0]; after.setdefault(l.link_loop_next.vert,[]).append(l.vert)
+    rings=[]
     while after:
         ring=[next(iter(after))]
         while True:
             nx=after.pop(ring[-1],[None])[0]
             if nx is None or nx==ring[0]: break
             ring.append(nx)
-        kinds={f[fl] for v in ring for e in v.link_edges if e[contact] and len(e.link_faces)==1 for f in e.link_faces}; N=len(ring)
-        if nx is None or N<12 or len(kinds)>1: continue  # slits where the sleeve runs on uncut
-        kind=kinds.pop(); K=max(2,round(N/24)); near=set(ring)
+        if nx is None or len(ring)<12: continue
+        def side(a,b): e=bm.edges.get((a,b)); return e.link_faces[0][fl] if e and len(e.link_faces)==1 else None
+        ks=[side(a,b) for a,b in zip(ring,ring[1:]+ring[:1])]; turn=[i for i in range(len(ring)) if ks[i]!=ks[i-1]]
+        if not turn: rings.append((ring,ks[0],False)); continue
+        if len(turn)!=2 or not getattr(M,'SKIN_CONTACT',False): continue   # slits where the sleeve runs on uncut
+        # armpit: arm and torso stay joined above, so the rim is half arm, half torso. A fold across it closes both halves.
+        i,j=turn; one=ring[i:j+1]; two=ring[j:]+ring[:i+1]; a,b=ring[i],ring[j]
+        if min(len(one),len(two))<8: continue
+        m=max(3,round((a.co-b.co).length/.008)); fold=[bm.verts.new(b.co.lerp(a.co,t/m)) for t in range(1,m)]
+        for t,v in enumerate(fold,1):
+            for q,s in ((b,1-t/m),(a,t/m)):
+                for g,x in q[dl].items(): v[dl][g]=v[dl].get(g,0)+x*s
+        rings+=[(one+fold,ks[i],True),(two+fold[::-1],ks[j],True)]
+    for ring,kind,folded in rings:
+        N=len(ring); K=max(3,round(N/10)) if folded else max(2,round(N/24)); near=set(ring)
         for _ in range(3): near|={e.other_vert(v) for v in near for e in v.link_edges}
         far={f for v in near for f in v.link_faces if f[fl]==kind and not any(v in near for v in f.verts)}   # the texture right at the border bleeds
         src=[(f.calc_center_median(),f) for f in (far or {f for v in ring for f in v.link_faces})]
+        mid_uv=lambda f:sum((l[uvl].uv for l in f.loops),f.loops[0][uvl].uv*0)/len(f.loops)      # a corner may lie on a texture seam
+        if folded:                                         # skin in the shade of a contact is painted dark: take only what is lit like the rest
+            tone=np.array([px[min(int(u.y*len(px)),len(px)-1),min(int(u.x*px.shape[1]),px.shape[1]-1)].mean() for u in (mid_uv(f) for c,f in src)]); lit=np.percentile(tone,70); src=[q for q,t in zip(src,tone) if abs(t-lit)<.04]
         outer=list({e.other_vert(v) for v in ring for e in v.link_edges}-set(ring)); mid=sum((v.co for v in ring),start=ring[0].co*0)/N
         rows=[ring]+[[bm.verts.new(v.co.lerp(mid,k/K)) for v in ring] for k in range(1,K)]; tip=bm.verts.new(mid); faces=[]
         for a,b in zip(rows,rows[1:]):
@@ -89,7 +115,7 @@ def patch():
         for v in use[:m+N]:
             nb=[at[q] for q in (e.other_vert(v) for e in v.link_edges) if q in at]; L[at[v],at[v]]=1; L[at[v],nb]-=1/len(nb)
         # clothes keep the curve of the hip (bilaplacian), the palm is just flat
-        pos=np.array([v.co[:] for v in use]); Q=L.T@L if kind==0 else L
+        pos=np.array([v.co[:] for v in use]); Q=L.T@L if kind==0 and not folded else L
         x=np.linalg.solve(Q[:m,:m],-Q[:m,m:]@pos[m:])
         w=np.zeros((N,len(body.vertex_groups)))
         for q,v in enumerate(ring):
@@ -100,7 +126,7 @@ def patch():
             for g in np.nonzero(t>1e-3)[0]: v[dl][int(g)]=float(t[g])
         for f in faces:
             c=f.calc_center_median(); s=min(src,key=lambda q:(q[0]-c).length_squared)[1]; f[fl]=kind; f.smooth=True; f.material_index=s.material_index
-            for l in f.loops: l[uvl].uv=s.loops[0][uvl].uv   # one texel per face: corners from different texture islands would smear
+            for l in f.loops: l[uvl].uv=mid_uv(s) if folded else s.loops[0][uvl].uv   # one texel per face: corners from different texture islands would smear
         print('PATCH',('cloth','','arm')[kind],'rim',N,'rows',K)
 patch()
 if M.CLEAN:                                               # scraps of hand texture left on the clothes: give them the nearest clean texel
@@ -161,6 +187,8 @@ if M.HEM_BLEND:                                           # dress and legs are o
     for _ in range(M.HEM_BLEND[2]):
         t=np.zeros_like(V); np.add.at(t,pe[:,0],V[pe[:,1]]); np.add.at(t,pe[:,1],V[pe[:,0]]); V+=.8*b_*(t/k-V)
     W=np.where(band[:,None]>0,V[pw],W)
+if getattr(M,'NECK',None):                                # a bare neck must not part from the head: near the jaw it turns with it
+    x_,y_,r_,lo_,hi_=M.NECK; k=(ss((Z-lo_)/(hi_-lo_))*(np.hypot(X-x_,Y-y_)<r_*1.4)*(~hair&~hand))[:,None]; W*=1-k; W[:,ix['Head']]+=k[:,0]
 # ---- soft bones for the physics: they only ever shift, and take over part of the weight of what they sit in
 bx,by,bz=M.BUTT; vx,vy,vz=M.BELLY; w_=M.WIDE; lg=axis(np.interp(-.13,M.HEIGHTS[1],M.HEIGHTS[0])); tz=np.interp(-.13,M.HEIGHTS[1],M.HEIGHTS[0])
 SOFT={'Belly':('Spine',(vx,vy*.8,vz),(.095*w_,.07,.075),.85),

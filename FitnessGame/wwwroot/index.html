@@ -21,7 +21,14 @@
         <a class="dismiss">🗙</a>
     </div>
 
-    <script src="_framework/blazor.webassembly.js"></script>
+    <script src="_framework/blazor.webassembly.js" autostart="false"></script>
+    <script>
+        // Browsers keep scripts for a while without asking, each for its own time. The doll's scripts only work as a set:
+        // with one of them out of date she does not show. So ask the server first; an unchanged file is not sent again.
+        const scripts = ["doll3d.js", "doll-motion.js", "doll-moves.js", "three.bundle.js"];
+        Promise.allSettled(scripts.map(f => fetch("js/" + f, { cache: "no-cache" }).then(r => r.arrayBuffer())))
+            .then(() => Blazor.start());
+    </script>
 </body>
 
 </html>

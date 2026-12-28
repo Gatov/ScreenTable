@@ -91,33 +91,64 @@ for (const { name, file, gait } of MODELS) {
     };
     const even = peaks({});
     for (const p of PARTS) { const one = peaks(tissue(0.9, 0, [p])); ok(one[p] > 1.1 * even[p] && PARTS.every(q => q === p || Math.abs(one[q] - even[q]) < 1e-6), `${name}: fat on the ${p} moves only the ${p}`); }
-    for (const move of Object.keys(MOVES)) for (const [bn, inf] of [["lean", LEAN], ["heavy", HEAVY]]) {
-        g = fresh(); const dt = 1 / 30, act = { move, emoji: "x" }, cycle = MOVES[move].period * (move === "eat" ? 1 : 1 + 0.25 * (bn === "heavy"));
+    const ACTS = Object.keys(MOVES).flatMap(move => move === "eat" ? [{ move }, { move, drink: true, say: "drink" }, { move, bowl: true, say: "eat from a bowl" }] : [{ move }]);
+    for (const { say, ...what } of ACTS) for (const [bn, inf] of [["lean", LEAN], ["heavy", HEAVY]]) {
+        g = fresh(); const { move } = what, dt = 1 / 30, act = { ...what, emoji: "x" }, cycle = MOVES[move].period * (move === "eat" ? 1 : 1 + 0.25 * (bn === "heavy"));
         const from = Math.ceil(1.5 / cycle) * cycle, every = Math.max(1, Math.round(cycle / dt / 6));
-        let sink = 0, wide = 0, high = 0, finite = true, near = 1, slide = 0, drop = 0, prev = null;
+        let sink = 0, wide = 0, high = 0, off = 0, from_ = 0, finite = true, near = 1, slide = 0, drop = 0, prev = null;
         for (let k = 0, t = 0; t < from + cycle; k++, t += dt) {
             const lim = g.step(dt, "active", inf, 1, act); if (t < from) continue;
             drop = Math.max(drop, lim.drop);
             const P = g.world.P, now = [P.LeftToes, P.RightToes].map(p => p.clone());
             if (prev && !MOVES[move].steps) now.forEach((p, s) => { const y0 = g.rest(s ? "RightToes" : "LeftToes").y; if (p.y < y0 + 1e-4 && prev[s].y < y0 + 1e-4) slide = Math.max(slide, Math.hypot(p.x - prev[s].x, p.z - prev[s].z)); });
             prev = now;
-            if (move === "eat") near = Math.min(near, g.held.hands[0].p.distanceTo(g.lips()));
+            if (move === "eat") near = Math.min(near, g.held.things[0].tip.distanceTo(g.lips()));
             if (k % every) continue;
-            const v = skin(m, inf), a = g.facing * Math.PI / 180;
-            for (let i = 0; i < v.length; i += 3) {   // the front camera of doll3d.js: 22 degrees, half as wide as high, 5.4 away
-                const x = v[i] * Math.cos(a) + v[i + 2] * Math.sin(a) + g.shift, z = v[i + 2] * Math.cos(a) - v[i] * Math.sin(a), half = (5.4 - z) * Math.tan(11 * Math.PI / 180);
-                if (!Number.isFinite(x + z + v[i + 1])) finite = false;
-                sink = Math.min(sink, v[i + 1] + 0.95); wide = Math.max(wide, Math.abs(x) / (half / 2)); high = Math.max(high, Math.abs(v[i + 1]) / half);
+            const v = skin(m, inf), [px, pz] = g.place;
+            for (let turn = 0; turn < 360; turn += 30) {   // the camera of doll3d.js from all round: 22 degrees, half as wide as high, 5.4 away
+                const t = turn * Math.PI / 180, a = g.facing * Math.PI / 180 - t, c = Math.cos(a), s = Math.sin(a), tan = Math.tan(11 * Math.PI / 180) / g.zoom;
+                const ox = px * Math.cos(t) - pz * Math.sin(t), oz = pz * Math.cos(t) + px * Math.sin(t); let l = 9, r = -9;
+                for (let i = 0; i < v.length; i += 3) {
+                    const x = v[i] * c + v[i + 2] * s + ox, z = v[i + 2] * c - v[i] * s + oz, half = (5.4 - z) * tan;
+                    if (!Number.isFinite(x + z + v[i + 1])) finite = false;
+                    sink = Math.min(sink, v[i + 1] + 0.95); l = Math.min(l, x / (half / 2)); r = Math.max(r, x / (half / 2)); high = Math.max(high, Math.abs(v[i + 1]) / half);
+                }
+                if (Math.max(-l, r) > wide) { wide = Math.max(-l, r); from_ = turn; }
+                off = Math.max(off, Math.abs(l + r) / 2);
             }
         }
-        ok(finite && sink > -0.012, `${name} ${bn} ${move}: nothing below the floor (${(sink * 1000).toFixed(1)} mm)`);
-        ok(wide < 1 && high < 1, `${name} ${bn} ${move}: stays in the picture (${(wide * 100).toFixed(0)}% of the width, ${(high * 100).toFixed(0)}% of the height)`);
-        ok(slide < 0.0015 && drop < 0.03, `${name} ${bn} ${move}: feet stay put (${(slide * 1000).toFixed(2)} mm per frame) and reach the ground (pelvis lowered ${(drop * 1000).toFixed(1)} mm)`);
-        if (move === "eat") ok(near < 0.06, `${name} ${bn}: food reaches the lips (${(near * 1000).toFixed(0)} mm)`);
+        ok(finite && sink > -0.012, `${name} ${bn} ${say ?? move}: nothing below the floor (${(sink * 1000).toFixed(1)} mm)`);
+        ok(wide < 1 && high < 1 && off < 0.3, `${name} ${bn} ${say ?? move}: in the picture from all sides (${(wide * 100).toFixed(0)}% of the half width from ${from_} degrees, ${(high * 100).toFixed(0)}% of the height), centred within ${(off * 100).toFixed(0)}%`);
+        ok(slide < 0.0015 && drop < 0.03, `${name} ${bn} ${say ?? move}: feet stay put (${(slide * 1000).toFixed(2)} mm per frame) and reach the ground (pelvis lowered ${(drop * 1000).toFixed(1)} mm)`);
+        if (move === "eat") ok(near < 0.02, `${name} ${bn} ${say ?? "eat"}: reaches the lips (${(near * 1000).toFixed(0)} mm)`);
+    }
+    // Held things are fixed to the hand: they turn with it, and the wrist never turns further than a wrist can
+    const watch = (act, inf, see) => {
+        g = fresh(); let wrist = 0; const seen = [], { period } = MOVES[act.move];
+        for (let k = 0; k < 60 * (1.5 + period); k++) {
+            g.step(1 / 60, "active", inf, 1, { emoji: "x", ...act }); if (k < 90) continue;
+            for (const s of ["Left", "Right"]) wrist = Math.max(wrist, g.world.D[`${s}Hand`].angleTo(g.world.D[`${s}LowerArm`]) * 180 / Math.PI);
+            seen.push(see(g.held?.things));
+        }
+        return { wrist, seen };
+    };
+    const axis = (t, ...v) => new Vector3(...v).applyQuaternion(t.q), least = v => Math.min(...v), most = v => Math.max(...v);
+    for (const [bn, inf] of [["lean", LEAN], ["heavy", HEAVY]]) {
+        const say = `${name} ${bn}`, deg = v => Math.asin(v) * 180 / Math.PI;
+        const press = watch({ move: "chest" }, inf, t => most(t.map(q => Math.abs(axis(q, 0, 0, 1).y))));
+        ok(deg(most(press.seen)) < 25, `${say} chest: dumbbells stay level (${deg(most(press.seen)).toFixed(0)} degrees at most)`);
+        const curl = watch({ move: "arms" }, inf, t => ({ up: t[0].p.y, x: Math.abs(axis(t[0], 0, 0, 1).x) })).seen.sort((a, b) => a.up - b.up);
+        ok(curl[0].x < 0.4 && curl.at(-1).x > 0.8, `${say} arms: the dumbbell turns from front to back below (${curl[0].x.toFixed(2)}) to sideways at the top (${curl.at(-1).x.toFixed(2)})`);
+        const sip = watch({ move: "eat", drink: true }, inf, t => axis(t[0], 0, 1, 0)), lean = sip.seen.map(v => Math.acos(v.y) * 180 / Math.PI);
+        ok(least(lean) < 25 && most(lean) > 35, `${say} drink: upright when held (${least(lean).toFixed(0)} degrees), tipped at the lips (${most(lean).toFixed(0)})`);
+        const soup = watch({ move: "eat", bowl: true }, inf, t => Math.acos(axis(t[1], 0, 1, 0).y) * 180 / Math.PI);
+        ok(most(soup.seen) < 30, `${say} eat from a bowl: the bowl does not spill (${most(soup.seen).toFixed(0)} degrees)`);
+        const turns = ACTS.map(({ say, ...a }) => [say ?? a.move, watch(a, inf, () => 0).wrist]).sort((a, b) => b[1] - a[1])[0];
+        ok(turns[1] < 75, `${say}: wrists turn ${turns[1].toFixed(0)} degrees at most (${turns[0]})`);
     }
     g = fresh(); let leap = 0, before = null;   // changing from one move to the next, at the worst moments
     for (let k = 0; k < 900; k++) {
-        const list = [...Object.keys(MOVES), "rest"]; g.step(1 / 60, "active", {}, 1, { move: list[Math.floor(k / 47) % list.length], emoji: "x" });
+        const list = [...ACTS, { move: "rest" }]; g.step(1 / 60, "active", {}, 1, { ...list[Math.floor(k / 47) % list.length], emoji: "x" });
         const now = ["LeftHand", "RightHand", "Head", "Hips"].map(b => g.world.P[b].clone()); if (before) now.forEach((p, i) => leap = Math.max(leap, p.distanceTo(before[i]))); before = now;
     }
     ok(leap < 0.05, `${name}: no jumps between moves (${(leap * 1000).toFixed(0)} mm per frame at most)`);

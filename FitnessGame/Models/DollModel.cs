@@ -7,6 +7,8 @@ public record DollModel(string Name, string File, Gait Gait)
     {
         new("Kitty", "assets/Kitty.glb", new(0.17, 9, 0.11, 0.11, 0, 0.618, 0.138)),
         new("Noir", "assets/Noir.glb", new(0.19, 7, 0.17, 0.085, 13, 0.744, 0.072)),
+        new("Gyaru", "assets/Gyaru.glb", new(0.18, 5, 0.085, 0.075, 8, 0.71, 0.101)),
+        new("Siren", "assets/Siren.glb", new(0.18, 5, 0.17, 0.095, 14, 0.755, 0.071)),
     };
 }
 
