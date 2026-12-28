@@ -10,6 +10,12 @@ public class GameEngine
 {
     const double KcalPerKgFat = 7700, ProteinGoal = 80;
 
+    /// <summary>Minutes of training a day that bring a muscle about two thirds of the way.</summary>
+    const double ToneHalfway = 40;
+
+    /// <summary>Keeping a muscle takes this share of the training that built it.</summary>
+    const double HoldShare = 1 / 3.0;
+
     public Stats Stats { get; private set; } = new();
 
     /// <summary>The body on screen. A look, not progress: a restart keeps it.</summary>
@@ -76,6 +82,21 @@ public class GameEngine
     public double Protein => Diet.Sum(d => d.Key.Protein * d.Value);
     public double TrainingMinutes => Training.Values.Sum();
 
+    // Training only counts as far as energy and protein allow
+    double Effort => Math.Min(1, Stats.Energy / 40);
+    static double Fuel(double protein) => Math.Clamp(protein / ProteinGoal, 0.4, 1.1);
+
+    /// <summary>Minutes a day the plan trains a muscle, all exercises together.</summary>
+    public double PlanMinutes(Muscle m) => new Totals(Diet, Training).Works[(int)m];
+
+    /// <summary>Minutes a day a muscle needs to stay as it is. Infinite if no training can hold it on this food and energy.</summary>
+    public double HoldMinutes(Muscle m)
+    {
+        var reach = 90 * Effort * Fuel(Protein);
+        var need = Stats.ToneOf(m) - 10;
+        return need <= 0 ? 0 : need >= reach ? double.PositiveInfinity : -ToneHalfway * HoldShare * Math.Log(1 - need / reach);
+    }
+
     /// <summary>What holds her back right now, if anything, the most pressing first.</summary>
     public IEnumerable<string> Warnings()
     {
@@ -100,15 +121,15 @@ public class GameEngine
         double balance = plan.CaloriesIn - Burned(plan.Exercise), hunger = Math.Max(0, -balance - 300);
         double Toward(double value, double goal, double slowness) => value + (Math.Clamp(goal, 0, 100) - value) * (1 - Math.Exp(-dt / slowness));
 
-        // Training only counts as far as energy and protein allow
-        var effort = Math.Min(1, s.Energy / 40);
-        var fuel = Math.Clamp(plan.Protein / ProteinGoal, 0.4, 1.1);
+        double effort = Effort, fuel = Fuel(plan.Protein);
         double Trained(double minutes, double halfway) => 10 + 90 * (1 - Math.Exp(-minutes / halfway)) * effort;
 
         double Tone(double now, Muscle m)
         {
-            var goal = 10 + (Trained(plan.Works[(int)m], 40) - 10) * fuel;
-            return Toward(now, goal, goal > now ? 40 : 80);
+            // The same minutes hold more muscle than they can build. In between it stays as it is.
+            double Level(double minutes) => 10 + (Trained(minutes, ToneHalfway) - 10) * fuel;
+            double minutes = plan.Works[(int)m], builds = Level(minutes), holds = Level(minutes / HoldShare);
+            return now < builds ? Toward(now, builds, 40) : now > holds ? Toward(now, holds, 80) : now;
         }
         s.ChestTone = Tone(s.ChestTone, Muscle.Chest);
         s.BackTone = Tone(s.BackTone, Muscle.Back);

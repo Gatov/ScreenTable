@@ -233,6 +233,9 @@ html, body {
     box-shadow: 0 0 6px currentColor;
 }
 .statbar .value { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+.statbar.slim:has(.hold) { grid-template-columns: 50px 1fr 36px 52px; }
+.statbar .hold { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.statbar .hold.short { color: var(--bad); }
 
 /* ---------- Plan ---------- */
 .speeds { display: flex; gap: 4px; }
@@ -268,7 +271,7 @@ html, body {
 .balance .note { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .balance .warning { color: #ff8a9a; }
 
-.choices-panel h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.stats-panel h2 small, .choices-panel h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .choices-panel h2 .link-btn { float: right; font-size: 0.8rem; font-weight: 400; text-transform: none; letter-spacing: 0; }
 
 .plan {

@@ -6,6 +6,10 @@
         <div class="fill" style="margin-left: @N(Math.Min(Start, Pct))%; width: @N(Math.Abs(Pct - Start))%; background: @Color;"></div>
     </div>
     <div class="value">@Value.ToString("0.#")@Unit</div>
+    @if (Note is not null)
+    {
+        <div class="hold @(NoteWarns ? "short" : "")" title="@NoteTitle">@Note</div>
+    }
 </div>
 
 @code {
@@ -18,6 +22,10 @@
     [Parameter] public string Unit { get; set; } = "";
     [Parameter] public string Color { get; set; } = "#7ab";
     [Parameter] public bool Slim { get; set; } = false;
+    /// <summary>A few words after the value, red when they warn.</summary>
+    [Parameter] public string? Note { get; set; }
+    [Parameter] public string? NoteTitle { get; set; }
+    [Parameter] public bool NoteWarns { get; set; }
 
     double Pct => At(Value);
     double Start => At(From ?? Min);

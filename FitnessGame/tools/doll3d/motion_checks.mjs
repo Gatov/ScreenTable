@@ -40,7 +40,7 @@ function skin(m, influences) {   // the same maths as the GPU: blend shapes, the
         return o;
     });
     const v = Float32Array.from(m.pos), out = new Float32Array(v.length);
-    for (const [k, a] of Object.entries(influences)) if (a) { const t = m.targets[k]; for (let i = 0; i < v.length; i++) v[i] += a * t[i]; }
+    for (const [k, a] of Object.entries(influences)) if (a && !k.includes(".")) { const t = m.targets[k]; for (let i = 0; i < v.length; i++) v[i] += a * t[i]; }
     for (let i = 0; i < v.length / 3; i++) for (let k = 0; k < 4; k++) {
         const w = m.W[i * 4 + k]; if (!w) continue;
         const B = M[m.J[i * 4 + k]], x = v[i * 3], y = v[i * 3 + 1], z = v[i * 3 + 2];
@@ -53,7 +53,10 @@ const ok = (c, m) => { bad += !c; console.log((c ? "PASS " : "FAIL ") + m); };
 const cs = readFileSync(resolve(here, "../../Models/DollModel.cs"), "utf8");
 const MODELS = [...cs.matchAll(/new\("(\w+)", "([^"]+)", new\(([^)]+)\)\)/g)].map(m => { const [stride, toeUp, stand, walk, armDrop, mouthY, mouthZ] = m[3].split(",").map(Number); return { name: m[1], file: m[2], gait: { stride, toeUp, stand, walk, armDrop, mouthY, mouthZ } }; });
 ok(MODELS.length > 0, `read ${MODELS.length} models from DollModel.cs`);
-const BODIES = { lean: { lean: 1 }, start: {}, heavy: { heavy: 1 }, muscle: { muscle: 1.2 } };
+const PARTS = ["breast", "belly", "butt", "thighs"];
+const tissue = (jiggle, firm, parts = PARTS) => Object.fromEntries(parts.flatMap(p => [[`jiggle.${p}`, jiggle], [`firm.${p}`, firm]]));   // numbers as MorphDrive.cs gives them
+const LEAN = { lean: 1, ...tissue(0.02, 0) }, HEAVY = { heavy: 1, breastSag: 0.75, buttSag: 0.78, ...tissue(0.91, 0) };
+const BODIES = { lean: LEAN, start: {}, heavy: HEAVY, muscle: { muscle: 1.2, breastSag: -0.36, buttSag: -0.34, ...tissue(0.23, 0.93) } };
 const only = process.argv[2];
 for (const { name, file, gait } of MODELS) {
     if (only && only !== name) continue;
@@ -80,8 +83,15 @@ for (const { name, file, gait } of MODELS) {
         ok(drop < 0.012, `${name} ${bn}: legs reach the ground (pelvis lowered ${(drop * 1000).toFixed(1)} mm)`);
         console.log(`     springs, peak mm: ${Object.entries(off).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(", ")}`);
     }
-    for (const b of ["LeftButt", "Belly", "LeftThigh"]) ok(swing.heavy[b] > swing.start[b] && swing.start[b] > swing.lean[b] && swing.muscle[b] < swing.start[b], `${name}: ${b} moves more with fat, less with muscle`);
-    for (const move of Object.keys(MOVES)) for (const [bn, inf] of [["lean", { lean: 1 }], ["heavy", { heavy: 1 }]]) {
+    for (const b of ["LeftBreast", "LeftButt", "Belly", "LeftThigh"]) ok(swing.heavy[b] > swing.start[b] && swing.start[b] > swing.lean[b] && swing.muscle[b] < swing.start[b], `${name}: ${b} moves more with fat, less with muscle`);
+    const BONE = { breast: "LeftBreast", belly: "Belly", butt: "LeftButt", thighs: "LeftThigh" }, peaks = inf => {
+        g = fresh(); const mx = {};
+        for (let k = 0; k < 60 * 5; k++) { g.step(1 / 60, "walk", inf); if (k > 120) for (const p of PARTS) { const i = m.bones.findIndex(x => x.name === BONE[p]); mx[p] = Math.max(mx[p] ?? 0, m.bones[i].position.distanceTo(restPos[i][0])); } }
+        return mx;
+    };
+    const even = peaks({});
+    for (const p of PARTS) { const one = peaks(tissue(0.9, 0, [p])); ok(one[p] > 1.1 * even[p] && PARTS.every(q => q === p || Math.abs(one[q] - even[q]) < 1e-6), `${name}: fat on the ${p} moves only the ${p}`); }
+    for (const move of Object.keys(MOVES)) for (const [bn, inf] of [["lean", LEAN], ["heavy", HEAVY]]) {
         g = fresh(); const dt = 1 / 30, act = { move, emoji: "x" }, cycle = MOVES[move].period * (move === "eat" ? 1 : 1 + 0.25 * (bn === "heavy"));
         const from = Math.ceil(1.5 / cycle) * cycle, every = Math.max(1, Math.round(cycle / dt / 6));
         let sink = 0, wide = 0, high = 0, finite = true, near = 1, slide = 0, drop = 0, prev = null;
@@ -111,9 +121,9 @@ for (const { name, file, gait } of MODELS) {
         const now = ["LeftHand", "RightHand", "Head", "Hips"].map(b => g.world.P[b].clone()); if (before) now.forEach((p, i) => leap = Math.max(leap, p.distanceTo(before[i]))); before = now;
     }
     ok(leap < 0.05, `${name}: no jumps between moves (${(leap * 1000).toFixed(0)} mm per frame at most)`);
-    const rates = [15, 30, 60, 144].map(fps => { const h = fresh(); let mx = 0; for (let k = 0; k < fps * 6; k++) { h.step(1 / fps, "walk", { heavy: 1 }); if (k > fps * 3) mx = Math.max(mx, m.bones.find(b => b.name === "Belly").position.distanceTo(restPos[m.bones.findIndex(b => b.name === "Belly")][0])); } return mx * 1000; });
+    const rates = [15, 30, 60, 144].map(fps => { const h = fresh(); let mx = 0; for (let k = 0; k < fps * 6; k++) { h.step(1 / fps, "walk", HEAVY); if (k > fps * 3) mx = Math.max(mx, m.bones.find(b => b.name === "Belly").position.distanceTo(restPos[m.bones.findIndex(b => b.name === "Belly")][0])); } return mx * 1000; });
     ok(Math.max(...rates) < 1.35 * Math.min(...rates), `${name}: springs do not depend on the frame rate, 15/30/60/144 fps: ${rates.map(r => r.toFixed(1)).join(" / ")} mm`);
-    g = fresh(); for (let k = 0; k < 300; k++) g.step(1 / 60, "walk", { heavy: 1 }); let s = 0; while (!g.settled && s < 900) { g.step(1 / 60, "still", { heavy: 1 }); s++; }
+    g = fresh(); for (let k = 0; k < 300; k++) g.step(1 / 60, "walk", HEAVY); let s = 0; while (!g.settled && s < 900) { g.step(1 / 60, "still", HEAVY); s++; }
     ok(s < 900, `${name}: comes to rest after walking (${(s / 60).toFixed(1)} s)`);
 }
 console.log("FAILED", bad);

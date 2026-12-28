@@ -1,6 +1,6 @@
 # 3D doll pipeline
 
-Builds the bodies in `wwwroot/assets` (skeleton + twelve blend shapes each) from Meshy OBJ exports.
+Builds the bodies in `wwwroot/assets` (skeleton + fourteen blend shapes each) from Meshy OBJ exports.
 Needs Python 3.13 with `bpy==5.2.3 numpy pillow`, and the rig script from the
 `GameExperiments/body_editor_test/scripts` folder (`RIG` below). Use absolute paths:
 Blender resolves relative output paths against the drive root.
@@ -23,13 +23,17 @@ To add a body: write `models/<name>_hints.json` and `models/<name>.py`, run the 
 - A body that starts out curvy needs a smaller heavy `GAIN` and a larger lean one. `LEAN_MAP` replaces the lean map.
 - `heavy1`, `heavy`, `lean` and `muscle` are whole-body maps: the `MAPS` and `ARMS` tables give thickness by
   height and direction. Tune looks there. `heavy1` is the first stage (about 35% body fat), `heavy` the full 50%.
-- The other eight shapes are single regions, positive means larger. Training and the food rumours drive them.
+- Eight shapes are single regions, positive means larger. Training and the food rumours drive them.
+- `breastSag` and `buttSag` change the form at the same size: 1 hangs, 0 is the form at the start, -0.5 is lifted.
+  `MorphDrive.cs` works them out from the fat and muscle of that part.
+- `rigged/` keeps the output of the second step for both bodies, so shapes can be rebuilt from the third.
 - Only smooth offsets at the arm borders. Averaging across the uneven mesh ripples flat cloth by 2-3 mm.
 - Where a hand was fused to the clothes, `patch()` closes both sides, so arms can leave the body.
 - `Belly`, `*Butt` and `*Thigh` are soft bones: they only shift, driven by the springs in `wwwroot/js/doll-motion.js`.
 
 Motion is computed in the browser (`doll-motion.js`), there are no animation clips. Stride, foot width, how low the
-arms hang and where the mouth is are set per body in `Models/DollModel.cs`; spring softness per body part is the `SOFT` table.
+arms hang and where the mouth is are set per body in `Models/DollModel.cs`; spring softness per body part is the `SOFT` table,
+and how soft each part is at the moment comes from `MorphDrive.cs`.
 
 Exercises and eating are in `doll-moves.js`, one entry each: it says where hips, feet and hands go, and `doll-motion.js`
 solves arms and legs. Adding an exercise takes an entry there and one in `Models/Exercise.cs` with the same key.

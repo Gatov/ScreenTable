@@ -35,5 +35,15 @@ public class Stats
 
     public double Followers { get; set; } = 1200;   // Instagram followers
 
+    public double ToneOf(Muscle m) => m switch
+    {
+        Muscle.Chest => ChestTone,
+        Muscle.Back => BackTone,
+        Muscle.Arms => ArmsTone,
+        Muscle.Abs => AbsTone,
+        Muscle.Legs => LegsTone,
+        _ => GluteTone,
+    };
+
     public double Tone => (ChestTone + BackTone + ArmsTone + AbsTone + LegsTone + GluteTone) / 6;
 }

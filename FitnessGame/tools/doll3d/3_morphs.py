@@ -202,13 +202,21 @@ def field(p,g):
         b=M.BREAST; at=lambda c,sd:np.array([b['mid']+c[0]*sd,c[1],c[2]])
         for sd in(-1,1):
             q=np.exp(-.5*(((p-at(b['at'],sd))/b['size'])**2).sum(1)); d+=.35*q[:,None]*(p-at(b['grow'],sd))
+    elif g=='breastSag':                                   # the fullest point sinks, the upper part flattens, the lower part rounds out
+        b=M.BREAST; sx,sy,sz=b['size']
+        for sd in(-1,1):
+            u=(p-[b['mid']+b['at'][0]*sd,b['at'][1],b['at'][2]])/[sx,sy,sz]; bump=lambda up,tall:np.exp(-.5*(u[:,0]**2+u[:,1]**2+((u[:,2]-up)/tall)**2))
+            d[:,2]-=.030*bump(-.2,1); d[:,1]+=.016*bump(.8,.8)-.010*bump(-.9,.7)
+    elif g=='buttSag':                                     # the same at the back; the lower edge hangs over the thigh
+        w=M.WIDE; back=ss((y-ry*.5-ly*.5)/.09); bump=lambda up,tall:np.exp(-.5*(((np.abs(x)-.075*w)/(.070*w))**2+((zz-M.BUTT[2]-up)/tall)**2))*back
+        d[:,2]=-.026*bump(-.015,.065); d[:,1]=.012*bump(-.055,.045)-.014*bump(.055,.050)
     return d
 waist_y=axis(np.interp(.30,M.HEIGHTS[1],M.HEIGHTS[0]))[1]
 def follow(nm,sd):
     '''Body vertices a hand moves with: its seam, or the side of the hip when the arm hangs free.'''
     if len(sv): return sv[X[sv]*sd>0]
     q=(np.abs(Z-bones[nm+'LowerArm'][1][2])<.03)&~hand&~hair; return np.where(q&(X*sd>.9*(X*sd)[q].max()))[0]
-GROUPS=['breast','waist','abs','hips','butt','thighs','calves']
+GROUPS=['breast','waist','abs','hips','butt','thighs','calves','breastSag','buttSag']
 A=W[:,armb].sum(1); A[hand]=1
 for _ in range(12):                                    # soft arm mask on the sleeves; hand and skirt stay hard
     s=np.zeros(n); k=np.zeros(n); np.add.at(s,e[:,0],A[e[:,1]]); np.add.at(s,e[:,1],A[e[:,0]]); np.add.at(k,e.ravel(),1)
@@ -219,7 +227,7 @@ edge=lambda a:ss(6*a*(1-a))[:,None]                    # 1 where torso blends in
 D={}
 for g in GROUPS:
     f=field(co,g); d=f*(1-A)[:,None]
-    if g!='breast':                                    # arms ride the hip: shoulder 0, elbow .4, wrist and hand 1
+    if not g.startswith('breast'):                                    # arms ride the hip: shoulder 0, elbow .4, wrist and hand 1
         for sd,nm in((1,'Left'),(-1,'Right')):
             m=X*sd>0; q_=follow(nm,sd); mv=f[q_].mean(0)
             (s0,e0),(e1,h1)=bones[nm+'UpperArm'],bones[nm+'LowerArm']

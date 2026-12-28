@@ -53,13 +53,14 @@
             <StatBar Label="Endurance"   Value="@S.Endurance"   Color="#36c98f" />
             <StatBar Label="Flexibility" Value="@S.Flexibility" Color="#9b6cff" />
 
-            <h2>Muscle tone</h2>
-            <StatBar Label="Chest"  Value="@S.ChestTone" Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Back"   Value="@S.BackTone"  Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Arms"   Value="@S.ArmsTone"  Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Abs"    Value="@S.AbsTone"   Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Legs"   Value="@S.LegsTone"  Color="#ff4d7e" Slim="true" />
-            <StatBar Label="Glutes" Value="@S.GluteTone" Color="#ff4d7e" Slim="true" />
+            <h2>Muscle tone <small>daily upkeep</small></h2>
+            @foreach (var m in Enum.GetValues<Muscle>())
+            {
+                double hold = Engine.HoldMinutes(m), plan = Engine.PlanMinutes(m);
+                <StatBar Label="@m.ToString()" Value="@S.ToneOf(m)" Color="#ff4d7e" Slim="true"
+                         Note="@(double.IsInfinity(hold) ? "too weak" : $"{Math.Ceiling(hold):0} min")" NoteWarns="@(plan < hold)"
+                         NoteTitle="@(double.IsInfinity(hold) ? "Too little energy or protein to keep this muscle" : $"Needs {Math.Ceiling(hold):0} min a day to stay, the plan gives {plan:0}")" />
+            }
         </section>
 
         <!-- Right: the plan -->

@@ -127,6 +127,7 @@ export async function createRenderer(canvas, modelUrl, gait) {
     const apply = influences => {
         for (const m of meshes)
             for (const [id, v] of Object.entries(influences)) {
+                if (id.includes(".")) continue;   // "jiggle.butt" and the like are for the springs
                 const i = m.morphTargetDictionary?.[id];
                 if (i === undefined) throw new Error(`Model has no blend shape "${id}"`);
                 m.morphTargetInfluences[i] = v;
@@ -169,7 +170,7 @@ export async function createRenderer(canvas, modelUrl, gait) {
     };
 
     const api = {
-        // influences: { shapeId: value }. With a duration the body follows smoothly and is
+        // influences: { shapeId: value }, and "jiggle.<part>" and "firm.<part>" for the springs. With a duration the body follows smoothly and is
         // nearly there after ms. The target may move on before that.
         setMorphs(target, ms = 0) {
             if (!ms || calm.matches) {

@@ -9,15 +9,17 @@ const DEG = Math.PI / 180, TAU = Math.PI * 2;
 const FOOD = { x: 0, y: 0.045, z: 0.045 };   // the food sits on the palm
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
 
-// Springs: frequency in Hz on a lean and on a heavy body, damping ratio, share of the movement shown on each, limit in metres.
+// Springs, one per soft bone. Each goes by the fat and muscle of its own part, see MorphDrive.cs.
+// Frequency in Hz when the part is small and firm and when it is large and soft, damping ratio, share of the movement
+// shown on each, limit in metres, and how much stiffer training makes it.
 const SOFT = {
-    LeftBreast:  { hz: [3.6, 2.7], damp: 0.17, show: [0.8, 1],    max: 0.035, firm: 0 },
-    RightBreast: { hz: [3.6, 2.7], damp: 0.17, show: [0.8, 1],    max: 0.035, firm: 0 },
-    Belly:       { hz: [5.5, 2.8], damp: 0.2,  show: [0.25, 1],   max: 0.035, firm: 0.4 },
-    LeftButt:    { hz: [5.0, 3.1], damp: 0.2,  show: [0.5, 1],    max: 0.03,  firm: 0.4 },
-    RightButt:   { hz: [5.0, 3.1], damp: 0.2,  show: [0.5, 1],    max: 0.03,  firm: 0.4 },
-    LeftThigh:   { hz: [5.8, 3.6], damp: 0.25, show: [0.35, 1],   max: 0.02,  firm: 0.4 },
-    RightThigh:  { hz: [5.8, 3.6], damp: 0.25, show: [0.35, 1],   max: 0.02,  firm: 0.4 },
+    LeftBreast:  { part: "breast", hz: [3.6, 2.7], damp: 0.17, show: [0.6, 1],    max: 0.035, firm: 0.3 },
+    RightBreast: { part: "breast", hz: [3.6, 2.7], damp: 0.17, show: [0.6, 1],    max: 0.035, firm: 0.3 },
+    Belly:       { part: "belly",  hz: [5.5, 2.8], damp: 0.2,  show: [0.25, 1],   max: 0.035, firm: 0.4 },
+    LeftButt:    { part: "butt",   hz: [5.0, 3.1], damp: 0.2,  show: [0.5, 1],    max: 0.03,  firm: 0.4 },
+    RightButt:   { part: "butt",   hz: [5.0, 3.1], damp: 0.2,  show: [0.5, 1],    max: 0.03,  firm: 0.4 },
+    LeftThigh:   { part: "thighs", hz: [5.8, 3.6], damp: 0.25, show: [0.35, 1],   max: 0.02,  firm: 0.4 },
+    RightThigh:  { part: "thighs", hz: [5.8, 3.6], damp: 0.25, show: [0.35, 1],   max: 0.02,  firm: 0.4 },
 };
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -32,7 +34,9 @@ export function build(influences) {
     return {
         fat,
         muscle: clamp((influences.muscle ?? 0) / 1.2, 0, 1),
-        soft: clamp(0.35 + 0.65 * fat - 0.35 * (influences.lean ?? 0), 0, 1),
+        // What the starting body has, where nothing else is given
+        jiggle: part => influences[`jiggle.${part}`] ?? 0.32,
+        firm: part => influences[`firm.${part}`] ?? 0,
     };
 }
 
@@ -227,10 +231,10 @@ export function createMotion(root, gait) {
         const n = Math.max(1, Math.ceil(dt * 240)), h = dt / n;
         for (const name in SOFT) {
             if (!rest[name]) continue;
-            const { hz, damp, show, max, firm } = SOFT[name], s = body.soft;
+            const { part, hz, damp, show, max, firm } = SOFT[name], s = body.jiggle(part), stiff = firm * body.firm(part);
             place(name);
             const goal = P[name], m = springs[name] ??= { p: goal.clone(), v: new Vector3(), last: goal.clone() };
-            const w = TAU * mix(hz[0], hz[1], s) * (1 + firm * body.muscle), drive = goal.clone().sub(m.last).divideScalar(dt || 1), here = m.last.clone();
+            const w = TAU * mix(hz[0], hz[1], s) * (1 + stiff), drive = goal.clone().sub(m.last).divideScalar(dt || 1), here = m.last.clone();
             for (let k = 0; k < n && dt > 0; k++) {
                 here.addScaledVector(drive, h);
                 const force = here.clone().sub(m.p).multiplyScalar(w * w).addScaledVector(drive.clone().sub(m.v), 2 * damp * w);
@@ -238,7 +242,7 @@ export function createMotion(root, gait) {
                 m.p.addScaledVector(m.v, h);
             }
             m.last.copy(goal);
-            const off = m.p.clone().sub(goal).multiplyScalar(mix(show[0], show[1], s) * (1 - 0.4 * firm * body.muscle) * bounce), len = off.length();
+            const off = m.p.clone().sub(goal).multiplyScalar(mix(show[0], show[1], s) * (1 - 0.4 * stiff) * bounce), len = off.length();
             if (len > 1e-9) off.multiplyScalar(max * Math.tanh(len / max) / len);
             m.off = off;
         }
