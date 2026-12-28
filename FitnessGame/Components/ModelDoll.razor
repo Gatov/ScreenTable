@@ -60,6 +60,13 @@
                 <span>@F(_bounce)</span>
             </label>
         </div>
+        <div class="warp-row">
+            <span class="warp-label">drunk</span>
+            <label><span></span>
+                <input type="range" min="0" max="1" step="0.05" value="@F(_drunk)" @oninput="e => OnDrunk(e.Value)" />
+                <span>@F(_drunk)</span>
+            </label>
+        </div>
         <button class="link-btn" @onclick="ResetDebug">Reset sliders</button>
     </div>
 }
@@ -82,7 +89,7 @@
     bool _loading = true;
     string _motion = "";
     Act? _acting;
-    double _bounce = 1;
+    double _bounce = 1, _drunk;
     readonly Dictionary<string, double> _debug = new();   // added on top of what the stats give
     Dictionary<string, double>? _shown;
 
@@ -165,6 +172,13 @@
         await _renderer.InvokeVoidAsync("setBounce", v);
     }
 
+    async Task OnDrunk(object? raw)
+    {
+        if (_renderer is null || !double.TryParse(raw?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return;
+        _drunk = v;
+        await _renderer.InvokeVoidAsync("setDrunk", v);
+    }
+
     Task OnDebug(string key, object? raw)
     {
         if (!double.TryParse(raw?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return Task.CompletedTask;
@@ -176,6 +190,7 @@
     {
         _debug.Clear();
         await OnBounce("1");
+        await OnDrunk("0");
         await Redraw(0);
     }
 

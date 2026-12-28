@@ -122,6 +122,34 @@ for (const { name, file, gait } of MODELS) {
         ok(slide < 0.0015 && drop < 0.03, `${name} ${bn} ${say ?? move}: feet stay put (${(slide * 1000).toFixed(2)} mm per frame) and reach the ground (pelvis lowered ${(drop * 1000).toFixed(1)} mm)`);
         if (move === "eat") ok(near < 0.02, `${name} ${bn} ${say ?? "eat"}: reaches the lips (${(near * 1000).toFixed(0)} mm)`);
     }
+    // Drunk: she sways and staggers, but keeps to the floor and the picture. Longer, as no two rounds are the same.
+    for (const [bn, inf] of [["lean", LEAN], ["heavy", HEAVY]]) for (const { say, ...what } of [{ move: "walk" }, { move: "idle" }, ...ACTS]) {
+        g = fresh(); const { move } = what, dt = 1 / 30, mode = MOVES[move] ? "active" : move, tan = Math.tan(11 * Math.PI / 180), moving = mode === "walk" || MOVES[move]?.steps;
+        let sink = 0, wide = 0, high = 0, slide = 0, drop = 0, near = 1, jump = 0, sway = [9, -9], prev = null, hands = null, last = 0;
+        for (let k = 0; k < 30 * 24; k++) {
+            const lim = g.step(dt, mode, inf, 1, { ...what, emoji: "x" }, 1); if (k < 75) continue;
+            drop = Math.max(drop, lim.drop);
+            const P = g.world.P, now = [P.LeftToes, P.RightToes].map(p => p.clone()), at = ["Head", "LeftHand", "RightHand"].map(b => P[b].clone());
+            if (prev) now.forEach((p, s) => { const y0 = g.rest(s ? "RightToes" : "LeftToes").y; if (p.y < y0 + 1e-4 && prev[s].y < y0 + 1e-4) slide = Math.max(slide, Math.hypot(p.x - prev[s].x, p.z - prev[s].z + (moving ? g.travelled - last : 0))); });
+            if (hands) at.forEach((p, i) => jump = Math.max(jump, p.distanceTo(hands[i])));
+            prev = now; hands = at; last = g.travelled; sway = [Math.min(sway[0], P.Head.x), Math.max(sway[1], P.Head.x)];
+            if (move === "eat") near = Math.min(near, g.held.things[0].tip.distanceTo(g.lips()));
+            if (k % 20) continue;
+            const v = skin(m, inf), [px, pz] = g.place;
+            for (const turn of [0, 90, 150, 180, 330]) {
+                const t = turn * Math.PI / 180, a = g.facing * Math.PI / 180 - t, c = Math.cos(a), s = Math.sin(a), ox = px * Math.cos(t) - pz * Math.sin(t), oz = pz * Math.cos(t) + px * Math.sin(t);
+                for (let i = 0; i < v.length; i += 3) {
+                    const half = (5.4 - (v[i + 2] * c - v[i] * s + oz)) * tan / g.zoom;
+                    wide = Math.max(wide, Math.abs(v[i] * c + v[i + 2] * s + ox) / (half / 2)); high = Math.max(high, Math.abs(v[i + 1]) / half); sink = Math.min(sink, v[i + 1] + 0.95);
+                }
+            }
+        }
+        const who = `${name} ${bn} drunk ${say ?? move}`;
+        ok(sink > -0.015 && slide < 0.003 && drop < 0.045, `${who}: on the floor (${(sink * 1000).toFixed(1)} mm), feet slide ${(slide * 1000).toFixed(2)} mm per frame, pelvis lowered ${(drop * 1000).toFixed(1)} mm`);
+        ok(wide < 1 && high < 1, `${who}: in the picture (${(wide * 100).toFixed(0)}% of the half width, ${(high * 100).toFixed(0)}% of the height)`);
+        ok(jump < 0.13 && sway[1] - sway[0] > 0.06, `${who}: head sways ${((sway[1] - sway[0]) * 1000).toFixed(0)} mm, no jumps (${(jump * 1000).toFixed(0)} mm per frame at most)`);
+        if (move === "eat") ok(near < 0.02, `${who}: still finds the mouth (${(near * 1000).toFixed(0)} mm)`);
+    }
     // Held things are fixed to the hand: they turn with it, and the wrist never turns further than a wrist can
     const watch = (act, inf, see) => {
         g = fresh(); let wrist = 0; const seen = [], { period } = MOVES[act.move];

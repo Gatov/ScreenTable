@@ -103,8 +103,50 @@ export function createMotion(root, gait) {
     let phase = 0, time = 0, walk = 0, life = 0, travelled = 0;
     let act = null, play = 0, beat = 0, move = blank();   // what she does, how far it is blended in, cycles done
     const middle = { x: 0, z: 0 };   // of her body during a move, followed softly
+    // Drunkenness, 0..1, and where it has put the feet: moved from their usual place, always while in the air.
+    let tipsy = 0, dizzy = 0, dice = 1, wait = 1;
+    const steps = Object.fromEntries(SIDES.map(([side]) => [side, { now: { x: 0, z: 0, yaw: 0 }, from: null, to: null, u: 0, high: 1 }]));
+    const weave = { x: 0, z: 0, lagX: 0, lagZ: 0 };   // the pelvis follows the feet, late
     const springs = {};
     const P = {}, D = {}, d = {};   // place and turn of every bone in the world; turn relative to its parent
+
+    /** Slow and never quite the same, about -1..1. */
+    const drift = (hz, at = 0) => 0.6 * Math.sin(TAU * hz * time + at) + 0.4 * Math.sin(TAU * hz * 1.73 * time + 2.1 * at + 1);
+    /** 0..1. The same row every time, so that the checks see what the player sees. */
+    const chance = () => (dice = dice * 16807 % 2147483647) / 2147483647;
+
+    /** Where a drunken foot comes down next. */
+    function stepTo(side, sx, walking) {
+        const f = steps[side], astray = 0.052 * Math.sin(0.9 * (f.count = (f.count ?? 0) + 1) + 1);
+        f.from = { ...f.now };
+        f.to = walking ? { x: astray + sx * mix(-0.012, 0.04, chance()), z: 0, yaw: mix(-4, 20, chance()) }
+            : { x: 0.02 * (2 * chance() - 1) + sx * mix(0, 0.035, chance()), z: 0.045 * (2 * chance() - 1), yaw: mix(2, 18, chance()) };
+        f.high = mix(0.5, 1.9, chance());
+        f.u = 0;
+    }
+    function stagger(dt) {
+        for (const [side, sx] of SIDES) {
+            const f = steps[side], p = (phase + (sx > 0 ? 0 : 0.5)) % 1;
+            if (walk > 0) {
+                if (p >= STANCE && !f.to) stepTo(side, sx, true);
+                if (f.to) f.u = p >= STANCE ? (p - STANCE) / (1 - STANCE) : 1;
+            } else if (f.to) f.u = Math.min(1, f.u + dt / 0.42);
+            if (!f.to) continue;
+            for (const key in f.now) f.now[key] = mix(f.from[key], f.to[key], smooth(f.u));
+            if (f.u === 1) f.to = null;
+        }
+        // Standing, she has to catch herself now and then
+        if (walk === 0 && !act && tipsy > 0 && (wait -= dt) < 0) {
+            const [side, sx] = SIDES[chance() < 0.5 ? 0 : 1];
+            if (SIDES.every(([s]) => !steps[s].to)) stepTo(side, sx, false);
+            wait = mix(0.7, 3.2, chance());
+        }
+        for (const key of ["x", "z"]) {
+            const goal = (steps.Left.now[key] + steps.Right.now[key]) / 2;
+            weave[key] += (goal - weave[key]) * (1 - Math.exp(-dt / 0.35));
+            weave[key === "x" ? "lagX" : "lagZ"] = goal - weave[key];
+        }
+    }
 
     /** Turns of thigh and knee that put the ankle on target. open: degrees the knee points to her left. */
     function reach({ a, b, names }, target, open) {
@@ -160,6 +202,10 @@ export function createMotion(root, gait) {
         const { fat } = body, w = smooth(walk), k = smooth(play), i = life * (1 - w) * (1 - 0.8 * k), c = TAU * (phase - 0.06);
         const tilt = (x, y, z, extra) => euler(x + k * extra[0], y + k * extra[1], z + k * extra[2]);
         for (const k in d) delete d[k];
+        // Drunk: she sways over her feet like a pole, the upper body and then the head come after, and the head sinks until it jerks up
+        const t = dizzy, loose = t * Math.max(w, 1 - k), reel = t + 1.1 * loose, swayX = drift(0.19), swayZ = drift(0.15, 2);
+        const lateX = drift(0.19, -0.7), lateZ = drift(0.15, 1.4), nap = (time / 4.7 + 0.2 * drift(0.05)) % 1;
+        const sink = t * (1.5 - 1.1 * k) * smooth(nap / 0.8) * (1 - smooth((nap - 0.86) / 0.14));
         // Standing: breath, slow shifts of weight, a wandering look
         const breath = Math.sin(TAU * 0.24 * time) * life * (1 - 0.5 * w);
         const shift = (0.7 * Math.sin(0.55 * time) + 0.3 * Math.sin(0.93 * time + 1)) * i;
@@ -169,30 +215,34 @@ export function createMotion(root, gait) {
         hip.x += 0.016 * shift + (0.012 + 0.012 * fat) * over;
         hip.y += -0.005 * i - w * (0.016 + 0.011 * Math.cos(2 * c));
         hip.add(new Vector3(...move.hip).multiplyScalar(k));
+        hip.x += reel * 0.024 * swayX + loose * weave.x;
+        hip.y -= loose * 0.008;
+        hip.z += reel * 0.018 * swayZ + loose * weave.z;
         P.Hips = hip;
-        D.Hips = tilt(1.5 * w, -5 * lead, 1.4 * shift + (3 + 1.8 * fat) * over, move.turn);
-        d.Spine = tilt(-0.5 * w, 4 * lead, -0.8 * shift - (2 + 1.2 * fat) * over, move.spine);
-        d.Chest = tilt(-1.1 * breath - 1 * w, 4 * lead, -0.6 * shift - (1.6 + 0.8 * fat) * over, move.chest);
+        D.Hips = tilt(1.5 * w + reel * 2.5 * swayZ, -5 * lead + reel * 5 * drift(0.11, 4), 1.4 * shift + (3 + 1.8 * fat) * over - reel * 2.5 * swayX, move.turn);
+        d.Spine = tilt(-0.5 * w + reel * (2 + 3 * lateZ) + loose * 60 * weave.lagZ, 4 * lead, -0.8 * shift - (2 + 1.2 * fat) * over - reel * 3 * lateX + loose * 90 * weave.lagX, move.spine);
+        d.Chest = tilt(-1.1 * breath - 1 * w + reel * (2 + 2 * lateZ), 4 * lead + reel * 5 * drift(0.13, 1), -0.6 * shift - (1.6 + 0.8 * fat) * over - reel * 2.5 * lateX + loose * 60 * weave.lagX, move.chest);
         d.UpperChest = euler(-0.5 * breath, 0, 0);
         d.LeftShoulder = euler(0, 0, 1.2 * breath);
         d.RightShoulder = euler(0, 0, -1.2 * breath);
         const look = (5 * Math.sin(0.31 * time) + 3 * Math.sin(0.73 * time + 2)) * i;
         const nod = move.head.map(v => v / 2);
-        d.Neck = tilt(0.8 * breath, look * 0.4 - 1.5 * lead, 0.3 * over, nod);
-        d.Head = tilt(1.5 * Math.sin(0.47 * time) * i + 0.5 * breath, look * 0.6 - 1.5 * lead, 0.3 * over, nod);
+        d.Neck = tilt(0.8 * breath + 8 * sink, look * 0.4 - 1.5 * lead, 0.3 * over - reel * 5 * drift(0.19, -1.5), nod);
+        d.Head = tilt(1.5 * Math.sin(0.47 * time) * i + 0.5 * breath + 11 * sink - t * 2, look * 0.6 - 1.5 * lead + reel * 6 * drift(0.12, 3), 0.3 * over - reel * 6 * drift(0.19, -1.9), nod);
 
         // Feet stay where the ground has them; the legs follow. Too far away: the pelvis comes down.
         const feet = {};
         let rise = 0;
         for (const [side, sx] of SIDES) {
             const ball = at(`${side}Toes`), g = gaitFoot((phase + (sx > 0 ? 0 : 0.5)) % 1, gait.stride * mix(1, move.stride, k), gait.toeUp, mix(0.045, move.lift, k));
-            const own = move.feet[side], up = k * own.y;
-            const pitch = g.pitch * w + k * own.pitch, q = turn(Y, sx * k * own.yaw).multiply(turn(X, pitch)), heel = 0.15 * Math.sin(Math.max(0, -pitch) * DEG);
-            const x = sx * mix(mix(sx * ball.x, gait.stand, smooth(life)), gait.walk, w) + sx * k * own.x;
+            const own = move.feet[side], lost = steps[side], caught = lost.to && walk === 0 ? loose * 0.035 * Math.sin(Math.PI * lost.u) ** 2 : 0;
+            const up = k * own.y + caught, waver = t * k * smooth(own.y / 0.1);   // a raised leg does not keep still
+            const pitch = g.pitch * w + k * own.pitch + 300 * caught, q = turn(Y, sx * (k * own.yaw + loose * lost.now.yaw)).multiply(turn(X, pitch)), heel = 0.15 * Math.sin(Math.max(0, -pitch) * DEG);
+            const x = sx * mix(mix(sx * ball.x, gait.stand, smooth(life)), gait.walk, w) + sx * k * own.x + loose * lost.now.x + waver * 0.03 * drift(0.6, sx);
             // Feet closer together than in the rest pose: the same legs stand taller
             const { names, whole } = limbs[side], out = x + between(`${side}Toes`, names[2]).x - at(names[0]).x;
             rise += (Math.sqrt(whole.lengthSq() - out * out - whole.z * whole.z) + whole.y) / 2;
-            const p = new Vector3(x, ball.y + g.y * w + heel + up, mix(ball.z, ballZ + g.z, w) + k * own.z);
+            const p = new Vector3(x, ball.y + g.y * w * mix(1, lost.high, loose) + heel + up, mix(ball.z, ballZ + g.z, w) + k * own.z + loose * lost.now.z + waver * 0.03 * drift(0.5, 2 * sx));
             feet[side] = { up, ankle: between(`${side}Toes`, `${side}Foot`).applyQuaternion(q).add(p), q, toes: turn(X, -pitch * g.flat * (1 - clamp(up / 0.04, 0, 1))) };
         }
         hip.y += rise;
@@ -216,7 +266,7 @@ export function createMotion(root, gait) {
             if (back) {   // straight, from wherever the hip joint is now
                 const whole = (leg.a.length() + leg.b.length()) * 0.998;
                 const low = foot.ankle.y;
-                foot.ankle.lerp(new Vector3(0, -Math.cos(back * DEG), -Math.sin(back * DEG)).multiplyScalar(whole).add(P[thigh]), k * smooth(back / 25));
+                foot.ankle.lerp(new Vector3(t * 0.12 * drift(0.45, 1), -Math.cos(back * DEG), -Math.sin(back * DEG)).normalize().multiplyScalar(whole).add(P[thigh]), k * smooth(back / 25));
                 foot.ankle.y = Math.max(foot.ankle.y, mix(low, foot.ankle.y, smooth((back - 15) / 20)));   // clear of the floor at first
             }
             const bent = reach(leg, foot.ankle, sx * k * move.feet[side].open);
@@ -229,8 +279,9 @@ export function createMotion(root, gait) {
 
             // Arms hang lower than in the rest pose, less so on a heavy body, and swing against the legs
             const swing = lead * sx, hang = gait.armDrop * (1 - 0.6 * fat) * smooth(life);
-            d[`${side}UpperArm`] = euler((17 * swing + 2) * w - 0.8 * shift, 0, sx * (0.8 * breath + (1.5 + 2 * fat) * w - hang));
-            d[`${side}LowerArm`] = euler(-(12 + 9 * Math.max(0, -swing)) * w - 6 * i);
+            d[`${side}UpperArm`] = euler((17 * swing + 2) * w - 0.8 * shift + reel * 11 * drift(0.31, 2 * sx), 0,
+                sx * (0.8 * breath + (1.5 + 2 * fat) * w - hang + t * (2 + 7 * Math.max(0, sx * lateX) + 3 * drift(0.37, sx))));   // the arm on the high side goes out
+            d[`${side}LowerArm`] = euler(-(12 + 9 * Math.max(0, -swing)) * w - 6 * i - reel * (9 + 9 * drift(0.29, sx)));
             const names = ["UpperArm", "LowerArm", "Hand"].map(n => side + n);
             for (const name of names) place(name);
             const hand = move.hands[side];
@@ -240,11 +291,14 @@ export function createMotion(root, gait) {
             const arm = arms[side], full = arm.a.length() + arm.b.length(), shoulder = P[names[0]];
             const vec = ([o, u, f]) => { const v = new Vector3(sx * o, u, f); return hand.on ? v.applyQuaternion(D[hand.on]) : v; };
             const pole = vec(hand.pole), wish = hand.thumb && vec(hand.thumb), goal = vec(hand.at).multiplyScalar(full).add(shoulder);
+            const shaky = t * full * (hand.on ? 0.02 : 0.055);   // never inwards, where the other hand is
+            goal.add(new Vector3(sx * shaky * (1 + drift(0.5, sx)), shaky * drift(0.61, 3 * sx), shaky * drift(0.43, 5 * sx)));
             let { upper, lower } = reachArm(side, goal, pole), turned = wish ? grip(side, lower, wish) : { fore: lower, hand: lower };
             if (hand.brings) {
                 // What she eats goes to the mouth, not the wrist, so the way from one to the other is taken off.
                 // That way depends on the turn of the hand, and that on where the wrist is.
                 const lips = mouth.clone().applyQuaternion(D.Head).add(P.Head).add(new Vector3(0, 0, 0.012));
+                lips.add(new Vector3(sx * 0.055, move.miss > 0 ? 0.018 : 0, 0.022).multiplyScalar(move.miss));   // the cheek first
                 goal.lerp(lips, hand.near);
                 const tip = held(side, HOLD[hand.brings].tip);
                 for (let n = 0; n < 8; n++) {
@@ -319,7 +373,7 @@ export function createMotion(root, gait) {
             return { kind, act, shown: smooth(play), left: move.left, bites: move.bites, things };
         },
         /** Camera zoom, below 1 for moves that need more room than the picture has. */
-        get zoom() { return act ? 1 + ((MOVES[act.move].zoom ?? 1) - 1) * smooth(play) : 1; },
+        get zoom() { return (act ? 1 + ((MOVES[act.move].zoom ?? 1) - 1) * smooth(play) : 1) * (1 - smooth(dizzy) * mix(0.17 + 0.09 * smooth(walk), 0.12, smooth(play))); },
         /** For the checks: where every bone is now, and where it rests. */
         world: { P, D },
         rest: name => at(name),
@@ -327,8 +381,9 @@ export function createMotion(root, gait) {
         /**
          * mode: "still", "idle", "walk" or "active". Changes of mode ease in. Writes the bones.
          * wanted: what she does while active, { move: key of MOVES, emoji, drink, bowl }. Anything else is resting.
+         * drunk: 0 sober .. 1 hardly standing. Shows in everything but "still".
          */
-        step(dt, mode, influences, bounce = 1, wanted = null) {
+        step(dt, mode, influences, bounce = 1, wanted = null, drunk = 0) {
             const body = build(influences), limits = {}, ease = (v, to, s) => v + clamp(to - v, -dt / s, dt / s);
             life = ease(life, mode === "still" ? 0 : 1, 0.6);
             if (mode !== "active" || !MOVES[wanted?.move]) wanted = null;
@@ -341,25 +396,29 @@ export function createMotion(root, gait) {
             const doing = act && MOVES[act.move];
             walk = ease(walk, mode === "walk" || same && doing.steps ? 1 : 0, 0.8);
             time += dt;
+            tipsy = ease(tipsy, clamp(drunk, 0, 1), 1.5);
+            dizzy = tipsy * smooth(life);
+            const pace = 1 + dizzy * (0.42 * drift(0.23, 5) - 0.16);   // drags, then hurries
             if (doing) {
                 const before = beat;
-                beat += dt / (doing.period * (act.move === "eat" ? 1 : 1 + 0.25 * body.fat));
+                beat += pace * dt / (doing.period * (act.move === "eat" ? 1 : 1 + 0.25 * body.fat));
                 for (const j of doing.jolts ?? []) if (Math.floor(beat - j) > Math.floor(before - j)) land(j < 0.5 ? -1 : 1, body, 1.3 * smooth(play));
                 move = blank();
-                doing.pose(beat, move, { drink: act.drink, bowl: act.bowl, step: phase });
+                doing.pose(beat, move, { drink: act.drink, bowl: act.bowl, step: phase, drunk: dizzy });
             } else move = blank();
             const cycle = 1.12 * (1 + 0.2 * body.fat);
             if (walk > 0) {
                 const before = phase;
-                phase = (phase + dt / cycle) % 1;
+                phase = (phase + pace * dt / cycle) % 1;
                 if (phase < before) land(1, body);
                 else if (before < 0.5 && phase >= 0.5) land(-1, body);
-                travelled += dt * smooth(walk) * 2 * gait.stride * mix(1, move.stride, smooth(play)) / (STANCE * cycle);
+                travelled += pace * dt * smooth(walk) * 2 * gait.stride * mix(1, move.stride, smooth(play)) / (STANCE * cycle);
             } else phase = 0;
+            stagger(dt);
             pose(body, limits);
             const ends = ["Head", "LeftHand", "RightHand", "LeftToes", "RightToes", "Hips"].map(n => P[n]), follow = 1 - Math.exp(-dt / 0.5);
             for (const k of ["x", "z"]) {
-                const v = ends.map(p => p[k]), to = play > 0 ? smooth(play) * (Math.min(...v) + Math.max(...v)) / 2 : 0;
+                const v = ends.map(p => p[k]), to = play > 0 || dizzy > 0 ? Math.max(smooth(play), 0.8 * smooth(dizzy)) * (Math.min(...v) + Math.max(...v)) / 2 : 0;
                 middle[k] += (to - middle[k]) * follow;
             }
             spring(dt, body, bounce);

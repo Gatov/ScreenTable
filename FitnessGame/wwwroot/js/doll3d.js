@@ -179,7 +179,7 @@ export async function createRenderer(canvas, modelUrl, gait) {
         draw();
     };
     const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let current = {}, easing = null, mode = calm.matches ? "still" : "active", act = null, bounce = 1;
+    let current = {}, easing = null, mode = calm.matches ? "still" : "active", act = null, bounce = 1, drunk = 0;
     let frame = 0, last = 0, disposed = false;
 
     // One loop drives both the change of shape and the movement; it stops when nothing moves.
@@ -198,7 +198,7 @@ export async function createRenderer(canvas, modelUrl, gait) {
                 easing = null;
             }
         }
-        motion.step(dt, mode, current, bounce, act);
+        motion.step(dt, mode, current, bounce, act, drunk);
         stage.rotation.y = motion.facing * Math.PI / 180;
         const [x, z] = motion.place;
         stage.position.set(x, 0, z);
@@ -242,6 +242,11 @@ export async function createRenderer(canvas, modelUrl, gait) {
         // How much of the soft-body movement shows: 0 none, 1 natural
         setBounce(amount) {
             bounce = amount;
+            run();
+        },
+        // 0 sober, 1 hardly standing. Shows in everything but "still".
+        setDrunk(amount) {
+            drunk = amount;
             run();
         },
         // Swaps the body and keeps the camera and the present shape. The old one stays until the new one is ready.
