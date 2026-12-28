@@ -105,6 +105,7 @@ export function createMotion(root, gait) {
     const middle = { x: 0, z: 0 };   // of her body during a move, followed softly
     // Drunkenness, 0..1, and where it has put the feet: moved from their usual place, always while in the air.
     let tipsy = 0, dizzy = 0, dice = 1, wait = 1;
+    let quiet = 0, hiccup = 9, hiccups = 0;   // until the next hiccup, since the last one, how many
     const steps = Object.fromEntries(SIDES.map(([side]) => [side, { now: { x: 0, z: 0, yaw: 0 }, from: null, to: null, u: 0, high: 1 }]));
     const weave = { x: 0, z: 0, lagX: 0, lagZ: 0 };   // the pelvis follows the feet, late
     const springs = {};
@@ -146,6 +147,16 @@ export function createMotion(root, gait) {
             weave[key] += (goal - weave[key]) * (1 - Math.exp(-dt / 0.35));
             weave[key === "x" ? "lagX" : "lagZ"] = goal - weave[key];
         }
+    }
+
+    /** The more she drank, the sooner the next: every 16 seconds or so when tipsy, every 3 when drunk, sometimes two in a row. */
+    function hic(dt) {
+        hiccup += dt;
+        if (dizzy < 0.08) { quiet = 4; return; }
+        quiet -= dt * mix(1, 5.3, smooth(dizzy));
+        if (quiet > 0) return;
+        hiccup = 0; hiccups++;
+        quiet = chance() < 0.2 ? 0.55 * mix(1, 5.3, smooth(dizzy)) : 16 * mix(0.6, 1.6, chance());
     }
 
     /** Turns of thigh and knee that put the ankle on target. open: degrees the knee points to her left. */
@@ -205,6 +216,7 @@ export function createMotion(root, gait) {
         // Drunk: she sways over her feet like a pole, the upper body and then the head come after, and the head sinks until it jerks up
         const t = dizzy, loose = t * Math.max(w, 1 - k), reel = t + 1.1 * loose, swayX = drift(0.19), swayZ = drift(0.15, 2);
         const lateX = drift(0.19, -0.7), lateZ = drift(0.15, 1.4), nap = (time / 4.7 + 0.2 * drift(0.05)) % 1;
+        const jerk = t > 0 ? (hiccup < 0.08 ? hiccup / 0.08 : Math.exp((0.08 - hiccup) / 0.12)) * (0.65 + 0.35 * t) : 0;   // chest and shoulders jump, the head is thrown back
         const sink = t * (1.5 - 1.1 * k) * smooth(nap / 0.8) * (1 - smooth((nap - 0.86) / 0.14));
         // Standing: breath, slow shifts of weight, a wandering look
         const breath = Math.sin(TAU * 0.24 * time) * life * (1 - 0.5 * w);
@@ -222,13 +234,13 @@ export function createMotion(root, gait) {
         D.Hips = tilt(1.5 * w + reel * 2.5 * swayZ, -5 * lead + reel * 5 * drift(0.11, 4), 1.4 * shift + (3 + 1.8 * fat) * over - reel * 2.5 * swayX, move.turn);
         d.Spine = tilt(-0.5 * w + reel * (2 + 3 * lateZ) + loose * 60 * weave.lagZ, 4 * lead, -0.8 * shift - (2 + 1.2 * fat) * over - reel * 3 * lateX + loose * 90 * weave.lagX, move.spine);
         d.Chest = tilt(-1.1 * breath - 1 * w + reel * (2 + 2 * lateZ), 4 * lead + reel * 5 * drift(0.13, 1), -0.6 * shift - (1.6 + 0.8 * fat) * over - reel * 2.5 * lateX + loose * 60 * weave.lagX, move.chest);
-        d.UpperChest = euler(-0.5 * breath, 0, 0);
-        d.LeftShoulder = euler(0, 0, 1.2 * breath);
-        d.RightShoulder = euler(0, 0, -1.2 * breath);
+        d.UpperChest = euler(-0.5 * breath - 9 * jerk, 0, 0);
+        d.LeftShoulder = euler(0, 0, 1.2 * breath + 8 * jerk);
+        d.RightShoulder = euler(0, 0, -1.2 * breath - 8 * jerk);
         const look = (5 * Math.sin(0.31 * time) + 3 * Math.sin(0.73 * time + 2)) * i;
         const nod = move.head.map(v => v / 2);
         d.Neck = tilt(0.8 * breath + 8 * sink, look * 0.4 - 1.5 * lead, 0.3 * over - reel * 5 * drift(0.19, -1.5), nod);
-        d.Head = tilt(1.5 * Math.sin(0.47 * time) * i + 0.5 * breath + 11 * sink - t * 2, look * 0.6 - 1.5 * lead + reel * 6 * drift(0.12, 3), 0.3 * over - reel * 6 * drift(0.19, -1.9), nod);
+        d.Head = tilt(1.5 * Math.sin(0.47 * time) * i + 0.5 * breath + 11 * sink - t * 2 - 11 * jerk, look * 0.6 - 1.5 * lead + reel * 6 * drift(0.12, 3), 0.3 * over - reel * 6 * drift(0.19, -1.9), nod);
 
         // Feet stay where the ground has them; the legs follow. Too far away: the pelvis comes down.
         const feet = {};
@@ -373,8 +385,9 @@ export function createMotion(root, gait) {
             return { kind, act, shown: smooth(play), left: move.left, bites: move.bites, things };
         },
         /** Camera zoom, below 1 for moves that need more room than the picture has. */
-        get zoom() { return (act ? 1 + ((MOVES[act.move].zoom ?? 1) - 1) * smooth(play) : 1) * (1 - smooth(dizzy) * mix(0.17 + 0.09 * smooth(walk), 0.12, smooth(play))); },
-        /** For the checks: where every bone is now, and where it rests. */
+        get zoom() { return (act ? 1 + ((MOVES[act.move].zoom ?? 1) - 1) * smooth(play) : 1) * (1 - smooth(dizzy) * mix(0.21 + 0.05 * smooth(walk), 0.12, smooth(play))); },
+        /** For the checks: hiccups so far, and where every bone is now, and where it rests. */
+        get hiccups() { return hiccups; },
         world: { P, D },
         rest: name => at(name),
         lips: () => mouth.clone().applyQuaternion(D.Head).add(P.Head),
@@ -415,6 +428,7 @@ export function createMotion(root, gait) {
                 travelled += pace * dt * smooth(walk) * 2 * gait.stride * mix(1, move.stride, smooth(play)) / (STANCE * cycle);
             } else phase = 0;
             stagger(dt);
+            hic(dt);
             pose(body, limits);
             const ends = ["Head", "LeftHand", "RightHand", "LeftToes", "RightToes", "Hips"].map(n => P[n]), follow = 1 - Math.exp(-dt / 0.5);
             for (const k of ["x", "z"]) {

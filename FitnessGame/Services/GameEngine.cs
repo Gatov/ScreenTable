@@ -42,7 +42,7 @@ public class GameEngine
     /// <summary>The sums over the plan that every step needs. They only change when the player moves a slider.</summary>
     class Totals
     {
-        public readonly double CaloriesIn, Exercise, Protein, Minutes, Load, Strength, Endurance, Flexibility, FoodMood, ExerciseMood, FoodHealth;
+        public readonly double CaloriesIn, Exercise, Protein, Minutes, Load, Strength, Endurance, Flexibility, FoodMood, ExerciseMood, FoodHealth, Alcohol;
         public readonly double[] Works = new double[Enum.GetValues<Muscle>().Length];
         public readonly double[] Push = new double[Enum.GetValues<Region>().Length];
 
@@ -54,6 +54,7 @@ public class GameEngine
                 Protein += f.Protein * servings;
                 FoodMood += f.Mood * servings;
                 FoodHealth += f.Health * servings;
+                Alcohol += f.Alcohol * servings;
                 Works[(int)Muscle.Arms] += f.ArmMinutes * servings;
                 foreach (var (region, push) in f.GoesTo) Push[(int)region] += push * servings;
             }
@@ -159,6 +160,9 @@ public class GameEngine
             var goal = push > 0 ? Math.Tanh(push) * plenty : Math.Max(-0.7, Math.Tanh(push));
             s.Store[region] += (goal - s.Store[region]) * (1 - Math.Exp(-dt / 25));
         }
+
+        // Widmark's formula: the day's drinks spread over the water in her body, and fat holds none. Gone soon after the last one.
+        s.Alcohol = Toward(s.Alcohol, Math.Min(4, plan.Alcohol / (0.73 * (s.Weight - fat))), 0.7);
 
         s.Energy = Toward(s.Energy, 90 - 0.5 * plan.Load - hunger / 20, 4);
         s.Mood = Toward(s.Mood, 55 + plan.FoodMood + Math.Min(20, plan.ExerciseMood)

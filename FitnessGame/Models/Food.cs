@@ -15,6 +15,9 @@ public record Food(string Name, string Emoji, int Calories, int Protein, double 
 
     public bool Drink { get; init; }
 
+    /// <summary>Grams of pure alcohol in one serving.</summary>
+    public double Alcohol { get; init; }
+
     /// <summary>Eaten from a bowl with a spoon.</summary>
     public bool Bowl { get; init; }
 
@@ -33,7 +36,8 @@ public record Food(string Name, string Emoji, int Calories, int Protein, double 
         new("Sweet potato", "🍠", 200, 4, 0.8, 1, "Straight to the butt", (Region.Butt, 0.5)),
         new("Donuts", "🍩", 450, 6, -1.5, 5, "A moment on the lips, forever on the hips", (Region.Hips, 0.5)),
         new("Burger & fries", "🍔", 1100, 40, -2, 4, "Goes to the thighs, and a little to the belly", (Region.Thighs, 0.5), (Region.Belly, 0.15)),
-        new("Beer", "🍺", 220, 2, -1.5, 5, "The beer belly is real", (Region.Belly, 0.55)) { Drink = true },
+        new("Beer", "🍺", 220, 2, -1.5, 5, "The beer belly is real", (Region.Belly, 0.55)) { Drink = true, Alcohol = 20 },
+        new("Cocktail", "🍹", 240, 0, -1.5, 9, "Nothing lifts the mood like it, and it goes to the head") { Drink = true, Alcohol = 26 },
         new("Buttered toast", "🍞", 250, 6, -0.5, 1, "Gives you soft upper arms", (Region.Arms, 0.5)),
         new("Instant ramen", "🍜", 450, 10, -1, 3, "All that salt swells the calves", (Region.Calves, 0.5)) { Bowl = true },
         new("Spinach", "🥗", 90, 6, 1, -2, "Worked for Popeye: builds the arms without training") { ArmMinutes = 10, Bowl = true },

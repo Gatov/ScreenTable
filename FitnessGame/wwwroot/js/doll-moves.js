@@ -78,6 +78,43 @@ export const MOVES = {
             });
         },
     },
+    dance: {   // step and touch, four bars of four beats, each with other arms. Drunk, it falls apart into a dance of its own
+        period: 8.8, facing: 12, zoom: 0.78,
+        pose(p, m, { drunk }) {
+            const b = p * 16, bar = b / 4, d = smooth(drunk * 1.3), sober = 1 - d;
+            const side = Math.cos(TAU * (b - 1.2) / 4), half = Math.sin(TAU * b / 2), dip = Math.cos(TAU * b);   // side: 1 over her right foot
+            const low = d * Math.sin(Math.PI * clamp((p % 1 - 0.5) / 0.24, 0, 1)) ** 2;                       // once a round she goes down too far
+            m.hip = [-0.055 * side, -0.035 - 0.014 * dip - 0.17 * low, -0.08 * low];
+            m.turn = [3 + 20 * low, sober * 7 * half, -(8 + 2 * d) * side];
+            m.spine = [2 - 3 * low, 0, 4 * side];
+            // Drunk: the upper body goes round, the head follows
+            const round = TAU * bar;
+            m.chest = [-2 + d * 9 * Math.cos(round) - 8 * low, sober * -9 * half, (3 + 7 * d) * side];
+            m.head = [sober * 2.5 * dip + d * (4 + 13 * Math.cos(round - 0.8)) - 10 * low, 6 * side, sober * 4 * side - d * 11 * Math.sin(round - 0.8)];
+            SIDES.forEach((s, i) => {
+                // Each foot steps out on one beat, stays, and closes three beats later
+                const q = b - (i ? 0 : 2), n = Math.floor(q / 4), r = q - 4 * n, out = k => 0.1 + d * 0.035 * odd(2 * k + i), shut = k => -0.015 + d * 0.03 * (1 + odd(2 * k + i + 40));
+                const u = clamp((r < 1 ? r : r - 3) / 0.7, 0, 1), air = r < 1 || r >= 3 ? Math.sin(Math.PI * u) ** 2 : 0;
+                const x = r < 1 ? mix([shut(n - 1)], [out(n)], smooth(u))[0] : r < 3 ? out(n) : mix([out(n)], [shut(n)], smooth(u))[0];
+                Object.assign(m.feet[s], { x, y: (0.045 + 0.04 * d) * air, pitch: 16 * air, yaw: 8, open: 4 + 10 * low });
+                const own = i ? side : -side, beat = i ? half : -half;
+                const poses = [
+                    { at: [0.2, -0.42 + 0.13 * beat, 0.5 + 0.1 * beat], pole: [0.9, -0.7, -0.4], thumb: [-0.4, 0.9, 0.35] },              // pumping
+                    { at: [0.32 + 0.12 * own, -0.3 + 0.16 * own, 0.44], pole: [0.8, -0.8, -0.4], thumb: [0, 0.9, 0.4] },                // swinging with the hips
+                    { at: [0.12 + 0.16 * own, 0.84, 0.2], pole: [1, 0.1, 0.1], thumb: [-1, 0, 0.2] },                                   // up in the air
+                    { at: [0.02, -0.4 + 0.12 * Math.sin(TAU * b + i * Math.PI), 0.7 + 0.1 * Math.cos(TAU * b + i * Math.PI)], pole: [1, -0.35, 0], thumb: [0, 1, 0.2] },   // rolling round each other
+                ];
+                const c = Math.floor(bar), f = smooth((bar - c - 0.78) / 0.22), from = poses[(c % 4 + 4) % 4], to = poses[((c + 1) % 4 + 4) % 4];
+                // Drunk: one arm waves above her, the other dangles; they change over every two bars
+                const up = smooth(0.5 + 1.6 * Math.sin(TAU * bar / 4 + (i ? Math.PI : 0)));
+                const sloppy = {
+                    at: mix([0.42 + 0.14 * Math.sin(round + i), -0.72, 0.3 + 0.2 * Math.cos(round + i)], [0.2 + 0.26 * Math.sin(round * 1.5 + i), 0.82, 0.24], up),
+                    pole: mix([0.5, -0.6, -1], [1, 0, 0.1], up), thumb: mix([-0.1, 0.1, 1], [-1, 0, 0.2], up),
+                };
+                m.hands[s] = Object.fromEntries(["at", "pole", "thumb"].map(k => [k, mix(mix(from[k], to[k], f), sloppy[k], d)]));
+            });
+        },
+    },
     yoga: {   // the airplane: balancing on one leg, everything else in one line
         period: 9, facing: 38, zoom: 0.65,
         pose(p, m, { drunk }) {

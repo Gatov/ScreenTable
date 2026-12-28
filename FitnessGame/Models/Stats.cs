@@ -11,6 +11,12 @@ public class Stats
     public double Mood { get; set; } = 60;          // 0..100
     public double Health { get; set; } = 75;        // 0..100
 
+    /// <summary>Alcohol in the blood, per mille.</summary>
+    public double Alcohol { get; set; }
+
+    /// <summary>How drunk that makes her: 0 sober, 1 hardly standing. A sip does not show.</summary>
+    public double Drunk => Math.Clamp((Alcohol - 0.2) / 2, 0, 1);
+
     public double Weight { get; set; } = 62;        // kg
     public double BodyFat { get; set; } = 24;       // percent
     public double MuscleMass { get; set; } = 22;    // kg

@@ -29,7 +29,7 @@
     }
 </div>
 
-<div class="doing" aria-hidden="@(_motion == "active" ? "false" : "true")">@(_motion == "active" ? Act.Caption : "")</div>
+<div class="doing" aria-hidden="@(_motion == "active" ? "false" : "true")">@(_motion == "active" ? Drunk > 0.4 ? Act.DrunkCaption ?? Act.Caption : Act.Caption : "")</div>
 
 @if (_error is not null)
 {
@@ -89,7 +89,11 @@
     bool _loading = true;
     string _motion = "";
     Act? _acting;
-    double _bounce = 1, _drunk;
+    double _bounce = 1, _drunk;   // the slider for drunk comes on top of the alcohol
+    double _shownDrunk;
+
+    double Drunk => Math.Min(1, S.Drunk + _drunk);
+
     readonly Dictionary<string, double> _debug = new();   // added on top of what the stats give
     Dictionary<string, double>? _shown;
 
@@ -102,6 +106,7 @@
             _renderer = await module.InvokeAsync<IJSObjectReference>("createRenderer", _canvas, Model.File, Model.Gait);
             _motion = await _renderer.InvokeAsync<string>("motion");
             await Perform();
+            await Sway();
             await Redraw(0);
         }
         catch (JSException ex)
@@ -133,6 +138,7 @@
     protected override async Task OnParametersSetAsync()
     {
         await Perform();
+        await Sway();
         await Redraw(TransitionMs);
     }
 
@@ -176,7 +182,15 @@
     {
         if (_renderer is null || !double.TryParse(raw?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) return;
         _drunk = v;
-        await _renderer.InvokeVoidAsync("setDrunk", v);
+        await Sway();
+    }
+
+    async Task Sway()
+    {
+        var drunk = Math.Round(Drunk, 2);
+        if (_renderer is null || drunk == _shownDrunk) return;
+        _shownDrunk = drunk;
+        await _renderer.InvokeVoidAsync("setDrunk", drunk);
     }
 
     Task OnDebug(string key, object? raw)

@@ -150,6 +150,8 @@ for (const { name, file, gait } of MODELS) {
         ok(jump < 0.13 && sway[1] - sway[0] > 0.06, `${who}: head sways ${((sway[1] - sway[0]) * 1000).toFixed(0)} mm, no jumps (${(jump * 1000).toFixed(0)} mm per frame at most)`);
         if (move === "eat") ok(near < 0.02, `${who}: still finds the mouth (${(near * 1000).toFixed(0)} mm)`);
     }
+    const hics = [0, 0.3, 0.6, 1].map(drunk => { g = fresh(); for (let k = 0; k < 30 * 180; k++) g.step(1 / 30, "idle", {}, 1, null, drunk); return g.hiccups; });
+    ok(hics[0] === 0 && hics[1] > 4 && hics[2] > 1.3 * hics[1] && hics[3] > 1.3 * hics[2], `${name}: hiccups in 3 minutes, sober to drunk: ${hics.join(", ")}`);
     // Held things are fixed to the hand: they turn with it, and the wrist never turns further than a wrist can
     const watch = (act, inf, see) => {
         g = fresh(); let wrist = 0; const seen = [], { period } = MOVES[act.move];

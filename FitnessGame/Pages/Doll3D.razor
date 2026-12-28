@@ -56,6 +56,7 @@
         new("abs", 0, 100, s => s.AbsTone, (s, v) => s.AbsTone = v),
         new("legs", 0, 100, s => s.LegsTone, (s, v) => s.LegsTone = v),
         new("glutes", 0, 100, s => s.GluteTone, (s, v) => s.GluteTone = v),
+        new("alcohol, ‰/10", 0, 40, s => s.Alcohol * 10, (s, v) => s.Alcohol = v / 10),
     }.Concat(Enum.GetValues<Region>().Select(r =>
         new Row($"{r} fat", -70, 100, s => s.Store[r] * 100, (s, v) => s.Store[r] = v / 100))).ToArray();
 
